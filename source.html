@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AFKinator - Source code</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="source-page">
+    <div class="source-head">
+      <a class="brand" href="index.html"><img src="logo.svg" alt="">AFKinator</a>
+      <a class="raw" href="AFKinator.cs" download>Download AFKinator.cs</a>
+    </div>
+    <pre><code>// AFKinator - keeps Roblox from kicking you for being idle.
+// Every few minutes it flips to the Roblox window for a split second, taps a key,
+// and flips back to whatever you were doing.
+// Build with build.ps1 (uses the C# compiler that ships with Windows).
+
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly: System.Reflection.AssemblyTitle(&quot;AFKinator&quot;)]
+[assembly: System.Reflection.AssemblyProduct(&quot;AFKinator&quot;)]
+[assembly: System.Reflection.AssemblyDescription(&quot;Prevents the Roblox 20-minute idle kick&quot;)]
+[assembly: System.Reflection.AssemblyVersion(&quot;1.0.0.0&quot;)]
+[assembly: System.Reflection.AssemblyFileVersion(&quot;1.0.0.0&quot;)]
+
+namespace AFKinator
+{
+    static class Native
+    {
+        [DllImport(&quot;user32.dll&quot;)] public static extern IntPtr GetForegroundWindow();
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool IsIconic(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool IsWindow(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport(&quot;kernel32.dll&quot;)] public static extern uint GetCurrentThreadId();
+        [DllImport(&quot;user32.dll&quot;)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
+        [DllImport(&quot;kernel32.dll&quot;)] public static extern uint SetThreadExecutionState(uint flags);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool UnregisterHotKey(IntPtr h, int id);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetProcessDPIAware();
+
+        [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+        [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+        [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
+
+        public static uint UserIdleMs()
+        {
+            LASTINPUTINFO lii = new LASTINPUTINFO();
+            lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            GetLastInputInfo(ref lii);
+            return unchecked((uint)Environment.TickCount - lii.dwTime);
+        }
+
+        public static void KeepAwake(bool on)
+        {
+            // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, or just ES_CONTINUOUS to clear
+            SetThreadExecutionState(on ? 0x80000001u : 0x80000000u);
+        }
+
+        static bool Focus(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !IsWindow(h)) return false;
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero);
+            uint me = GetCurrentThreadId();
+            bool attached = fgThread != 0 &amp;&amp; fgThread != me &amp;&amp; AttachThreadInput(me, fgThread, true);
+            BringWindowToTop(h);
+            bool ok = SetForegroundWindow(h);
+            if (attached) AttachThreadInput(me, fgThread, false);
+            return ok;
+        }
+
+        static void Key(ushort scan, bool up)
+        {
+            INPUT[] inp = new INPUT[1];
+            inp[0].type = 1; // keyboard
+            inp[0].u.ki.wScan = scan;
+            inp[0].u.ki.dwFlags = 0x8u | (up ? 0x2u : 0u); // SCANCODE (| KEYUP)
+            SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // Briefly focus the Roblox window, tap a key, then give focus back.
+        public static bool Nudge(IntPtr roblox, ushort scan)
+        {
+            IntPtr previous = GetForegroundWindow();
+            bool wasMinimized = IsIconic(roblox);
+            if (wasMinimized) { ShowWindow(roblox, 9 /*RESTORE*/); Thread.Sleep(300); }
+
+            if (!Focus(roblox)) { Thread.Sleep(100); Focus(roblox); }
+            Thread.Sleep(150);
+            bool focused = GetForegroundWindow() == roblox;
+            if (focused)
+            {
+                Key(scan, false);
+                Thread.Sleep(90);
+                Key(scan, true);
+                Thread.Sleep(100);
+            }
+
+            if (wasMinimized) ShowWindow(roblox, 6 /*MINIMIZE*/);
+            if (previous != roblox) Focus(previous);
+            return focused;
+        }
+    }
+
+    class KeyChoice
+    {
+        public string Name; public string Label; public ushort Scan;
+        public KeyChoice(string name, string label, ushort scan) { Name = name; Label = label; Scan = scan; }
+        public override string ToString() { return Label; }
+    }
+
+    class MainForm : Form
+    {
+        const int HOTKEY_ID = 1;
+        const int WM_HOTKEY = 0x0312;
+
+        static readonly KeyChoice[] KeyChoices = {
+            new KeyChoice(&quot;Space&quot;, &quot;Space (jump)&quot;, 0x39),
+            new KeyChoice(&quot;W&quot;, &quot;W (forward)&quot;, 0x11),
+            new KeyChoice(&quot;A&quot;, &quot;A (left)&quot;, 0x1E),
+            new KeyChoice(&quot;S&quot;, &quot;S (back)&quot;, 0x1F),
+            new KeyChoice(&quot;D&quot;, &quot;D (right)&quot;, 0x20),
+            new KeyChoice(&quot;E&quot;, &quot;E&quot;, 0x12),
+            new KeyChoice(&quot;Q&quot;, &quot;Q&quot;, 0x10),
+        };
+
+        NumericUpDown intervalBox;
+        ComboBox keyBox;
+        Button hotkeyButton, startButton, stopButton;
+        Label statusLabel, lastLabel;
+        CheckBox beepBox;
+        System.Windows.Forms.Timer timer;
+
+        Keys hotkey = Keys.F8;
+        bool capturingHotkey;
+        bool running;
+        DateTime nextNudge;
+        string settingsPath;
+
+        public MainForm()
+        {
+            Text = &quot;AFKinator&quot;;
+            Font = new Font(&quot;Segoe UI&quot;, 9F);
+            AutoScaleMode = AutoScaleMode.Font;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            KeyPreview = true;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            var grid = new TableLayoutPanel();
+            grid.AutoSize = true;
+            grid.ColumnCount = 2;
+            grid.Padding = new Padding(12);
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            Controls.Add(grid);
+
+            // Row: interval
+            intervalBox = new NumericUpDown();
+            intervalBox.Minimum = 1; intervalBox.Maximum = 19; intervalBox.Value = 10; intervalBox.Width = 55;
+            var minutes = new Label(); minutes.Text = &quot;minutes&quot;; minutes.AutoSize = true; minutes.Margin = new Padding(3, 6, 3, 3);
+            var intervalRow = new FlowLayoutPanel(); intervalRow.AutoSize = true; intervalRow.Margin = new Padding(0);
+            intervalRow.Controls.Add(intervalBox); intervalRow.Controls.Add(minutes);
+            AddRow(grid, &quot;Press a key every:&quot;, intervalRow);
+
+            // Row: key
+            keyBox = new ComboBox();
+            keyBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            keyBox.Width = 140;
+            keyBox.Items.AddRange(KeyChoices);
+            keyBox.SelectedIndex = 0;
+            AddRow(grid, &quot;Key to press in Roblox:&quot;, keyBox);
+
+            // Row: hotkey
+            hotkeyButton = new Button();
+            hotkeyButton.Width = 140;
+            hotkeyButton.Click += delegate { BeginHotkeyCapture(); };
+            AddRow(grid, &quot;Start/stop hotkey:&quot;, hotkeyButton);
+            new ToolTip().SetToolTip(hotkeyButton, &quot;Click, then press the key or key combo you want (Esc to cancel)&quot;);
+
+            // Row: start / stop
+            startButton = new Button(); startButton.Width = 120; startButton.Height = 34;
+            stopButton = new Button(); stopButton.Width = 120; stopButton.Height = 34;
+            startButton.Click += delegate { SetRunning(true); };
+            stopButton.Click += delegate { SetRunning(false); };
+            var buttons = new FlowLayoutPanel(); buttons.AutoSize = true; buttons.Margin = new Padding(0, 10, 0, 4);
+            buttons.Controls.Add(startButton); buttons.Controls.Add(stopButton);
+            grid.Controls.Add(buttons); grid.SetColumnSpan(buttons, 2);
+
+            // Status
+            statusLabel = new Label(); statusLabel.AutoSize = true;
+            statusLabel.Font = new Font(&quot;Segoe UI&quot;, 10F, FontStyle.Bold);
+            statusLabel.Margin = new Padding(3, 4, 3, 2);
+            grid.Controls.Add(statusLabel); grid.SetColumnSpan(statusLabel, 2);
+
+            lastLabel = new Label(); lastLabel.AutoSize = true; lastLabel.ForeColor = Color.DimGray;
+            lastLabel.Text = &quot;No key presses sent yet.&quot;;
+            grid.Controls.Add(lastLabel); grid.SetColumnSpan(lastLabel, 2);
+
+            beepBox = new CheckBox(); beepBox.Text = &quot;Beep when starting/stopping&quot;; beepBox.AutoSize = true; beepBox.Checked = true;
+            beepBox.Margin = new Padding(3, 8, 3, 0);
+            grid.Controls.Add(beepBox); grid.SetColumnSpan(beepBox, 2);
+
+            LoadSettings();
+            intervalBox.ValueChanged += delegate { OnIntervalChanged(); SaveSettings(); };
+            keyBox.SelectedIndexChanged += delegate { SaveSettings(); };
+            beepBox.CheckedChanged += delegate { SaveSettings(); };
+
+            timer = new System.Windows.Forms.Timer();
+            timer.Interval = 250;
+            timer.Tick += delegate { OnTick(); };
+            timer.Start();
+
+            UpdateUi();
+        }
+
+        static void AddRow(TableLayoutPanel grid, string text, Control control)
+        {
+            var label = new Label(); label.Text = text; label.AutoSize = true; label.Margin = new Padding(3, 7, 10, 3);
+            grid.Controls.Add(label); grid.Controls.Add(control);
+        }
+
+        // ---------- Hotkey ----------
+
+        static string HotkeyText(Keys k)
+        {
+            string s = &quot;&quot;;
+            if ((k &amp; Keys.Control) != 0) s += &quot;Ctrl+&quot;;
+            if ((k &amp; Keys.Shift) != 0) s += &quot;Shift+&quot;;
+            if ((k &amp; Keys.Alt) != 0) s += &quot;Alt+&quot;;
+            Keys code = k &amp; Keys.KeyCode;
+            string name = code.ToString();
+            if (code &gt;= Keys.D0 &amp;&amp; code &lt;= Keys.D9) name = ((int)(code - Keys.D0)).ToString();
+            return s + name;
+        }
+
+        bool RegisterCurrentHotkey()
+        {
+            uint mods = 0x4000; // MOD_NOREPEAT
+            if ((hotkey &amp; Keys.Alt) != 0) mods |= 1;
+            if ((hotkey &amp; Keys.Control) != 0) mods |= 2;
+            if ((hotkey &amp; Keys.Shift) != 0) mods |= 4;
+            return Native.RegisterHotKey(Handle, HOTKEY_ID, mods, (uint)(hotkey &amp; Keys.KeyCode));
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (!RegisterCurrentHotkey())
+                MessageBox.Show(this, &quot;The hotkey &quot; + HotkeyText(hotkey) + &quot; is already used by another program.\nClick the hotkey button to pick a different one.&quot;,
+                    &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY &amp;&amp; m.WParam.ToInt32() == HOTKEY_ID) SetRunning(!running);
+            base.WndProc(ref m);
+        }
+
+        void BeginHotkeyCapture()
+        {
+            capturingHotkey = true;
+            Native.UnregisterHotKey(Handle, HOTKEY_ID);
+            hotkeyButton.Text = &quot;Press a key... (Esc)&quot;;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (!capturingHotkey) return base.ProcessCmdKey(ref msg, keyData);
+
+            Keys code = keyData &amp; Keys.KeyCode;
+            if (code == Keys.ControlKey || code == Keys.ShiftKey || code == Keys.Menu ||
+                code == Keys.LWin || code == Keys.RWin)
+                return true; // wait for a real key
+
+            Keys old = hotkey;
+            if (code != Keys.Escape) hotkey = keyData;
+            capturingHotkey = false;
+
+            if (!RegisterCurrentHotkey())
+            {
+                MessageBox.Show(this, HotkeyText(hotkey) + &quot; is already used by another program (or Windows). Try a different key.&quot;,
+                    &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                hotkey = old;
+                RegisterCurrentHotkey();
+            }
+            SaveSettings();
+            UpdateUi();
+            ActiveControl = startButton;
+            return true;
+        }
+
+        // ---------- Running ----------
+
+        void SetRunning(bool on)
+        {
+            if (on == running) return;
+            running = on;
+            Native.KeepAwake(on);
+            if (on) nextNudge = DateTime.Now.AddSeconds(3); // first press shortly after starting
+            if (beepBox.Checked) ThreadPool.QueueUserWorkItem(delegate { Console.Beep(on ? 1200 : 500, on ? 150 : 250); });
+            UpdateUi();
+        }
+
+        void OnIntervalChanged()
+        {
+            DateTime latest = DateTime.Now.AddMinutes((double)intervalBox.Value);
+            if (running &amp;&amp; nextNudge &gt; latest) nextNudge = latest;
+        }
+
+        Process[] RobloxProcesses()
+        {
+            var list = new System.Collections.Generic.List&lt;Process&gt;();
+            foreach (Process p in Process.GetProcessesByName(&quot;RobloxPlayerBeta&quot;))
+                if (p.MainWindowHandle != IntPtr.Zero) list.Add(p);
+            return list.ToArray();
+        }
+
+        string waitingNote;
+
+        void OnTick()
+        {
+            waitingNote = null;
+            if (running &amp;&amp; DateTime.Now &gt;= nextNudge)
+            {
+                Process[] roblox = RobloxProcesses();
+                if (roblox.Length == 0)
+                {
+                    waitingNote = &quot;Roblox isn&#39;t open - waiting for it...&quot;;
+                    nextNudge = DateTime.Now.AddSeconds(15);
+                    lastLabel.Text = &quot;Roblox not found at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;) + &quot;. Will keep checking.&quot;;
+                }
+                else if (Native.UserIdleMs() &lt; 1500 &amp;&amp; (DateTime.Now - nextNudge).TotalSeconds &lt; 60)
+                {
+                    // You&#39;re typing/moving the mouse - wait for a pause so we don&#39;t steal keystrokes.
+                    waitingNote = &quot;Waiting for you to pause typing...&quot;;
+                }
+                else
+                {
+                    ushort scan = ((KeyChoice)keyBox.SelectedItem).Scan;
+                    int ok = 0;
+                    foreach (Process p in roblox)
+                        if (Native.Nudge(p.MainWindowHandle, scan)) ok++;
+                    lastLabel.Text = ok &gt; 0
+                        ? &quot;Last key press: &quot; + DateTime.Now.ToString(&quot;h:mm:ss tt&quot;) + (roblox.Length &gt; 1 ? &quot; (&quot; + ok + &quot; Roblox windows)&quot; : &quot;&quot;)
+                        : &quot;Couldn&#39;t switch to Roblox at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;) + &quot;. Will retry.&quot;;
+                    nextNudge = ok &gt; 0 ? DateTime.Now.AddMinutes((double)intervalBox.Value) : DateTime.Now.AddSeconds(30);
+                }
+            }
+            UpdateUi();
+        }
+
+        void UpdateUi()
+        {
+            string hk = HotkeyText(hotkey);
+            if (!capturingHotkey) hotkeyButton.Text = hk;
+            startButton.Text = &quot;Start (&quot; + hk + &quot;)&quot;;
+            stopButton.Text = &quot;Stop (&quot; + hk + &quot;)&quot;;
+            startButton.Enabled = !running;
+            stopButton.Enabled = running;
+
+            if (!running)
+            {
+                statusLabel.Text = &quot;Stopped&quot;;
+                statusLabel.ForeColor = Color.Firebrick;
+            }
+            else
+            {
+                statusLabel.ForeColor = Color.ForestGreen;
+                if (waitingNote != null) statusLabel.Text = &quot;Running - &quot; + waitingNote;
+                else
+                {
+                    TimeSpan left = nextNudge - DateTime.Now;
+                    if (left &lt; TimeSpan.Zero) left = TimeSpan.Zero;
+                    statusLabel.Text = string.Format(&quot;Running - next key press in {0}:{1:00}&quot;, (int)left.TotalMinutes, left.Seconds);
+                }
+            }
+        }
+
+        // ---------- Settings (saved in %APPDATA%\AFKinator\settings.ini) ----------
+
+        void LoadSettings()
+        {
+            settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), &quot;AFKinator&quot;, &quot;settings.ini&quot;);
+            try
+            {
+                if (!File.Exists(settingsPath)) return;
+                foreach (string line in File.ReadAllLines(settingsPath))
+                {
+                    int eq = line.IndexOf(&#39;=&#39;);
+                    if (eq &lt; 0) continue;
+                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                    int n;
+                    if (k == &quot;interval&quot; &amp;&amp; int.TryParse(v, out n) &amp;&amp; n &gt;= 1 &amp;&amp; n &lt;= 19) intervalBox.Value = n;
+                    else if (k == &quot;key&quot;) { for (int i = 0; i &lt; KeyChoices.Length; i++) if (KeyChoices[i].Name == v) keyBox.SelectedIndex = i; }
+                    else if (k == &quot;hotkey&quot; &amp;&amp; int.TryParse(v, out n) &amp;&amp; n != 0) hotkey = (Keys)n;
+                    else if (k == &quot;beep&quot;) beepBox.Checked = v != &quot;0&quot;;
+                }
+            }
+            catch { }
+            if (IsHandleCreated) { Native.UnregisterHotKey(Handle, HOTKEY_ID); RegisterCurrentHotkey(); }
+        }
+
+        void SaveSettings()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
+                File.WriteAllLines(settingsPath, new string[] {
+                    &quot;interval=&quot; + intervalBox.Value,
+                    &quot;key=&quot; + ((KeyChoice)keyBox.SelectedItem).Name,
+                    &quot;hotkey=&quot; + (int)hotkey,
+                    &quot;beep=&quot; + (beepBox.Checked ? &quot;1&quot; : &quot;0&quot;),
+                });
+            }
+            catch { }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            Native.UnregisterHotKey(Handle, HOTKEY_ID);
+            Native.KeepAwake(false);
+            SaveSettings();
+            base.OnFormClosing(e);
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            bool isNew;
+            using (var mutex = new Mutex(true, &quot;AFKinator_SingleInstance&quot;, out isNew))
+            {
+                if (!isNew)
+                {
+                    MessageBox.Show(&quot;AFKinator is already running.&quot;, &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                try { Native.SetProcessDPIAware(); } catch { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm());
+            }
+        }
+    }
+}
+</code></pre>
+  </main>
+  <footer>
+    <a href="index.html">&larr; Back to download</a>
+  </footer>
+</body>
+</html>
