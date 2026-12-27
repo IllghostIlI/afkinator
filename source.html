@@ -12,52 +12,90 @@
   <main class="source-page">
     <div class="source-head">
       <a class="brand" href="index.html"><img src="logo.svg" alt="">AFKinator</a>
-      <a class="raw" href="AFKinator.cs" download>Download AFKinator.cs</a>
+      <span class="raw">Download <a href="AFKinator.cs" download>AFKinator.cs</a> or <a href="MainWindow.xaml" download>MainWindow.xaml</a></span>
     </div>
-    <pre><code>// AFKinator - keeps Roblox from kicking you for being idle.
-// Every few minutes it flips to the Roblox window for a split second, taps a key,
-// and flips back to whatever you were doing.
-// Build with build.ps1 (uses the C# compiler that ships with Windows).
+    <h2 class="file">AFKinator.cs</h2>
+    <pre><code>// AFKinator 2 - keeps Roblox from kicking you for being idle.
+// Every few minutes it flips to the Roblox window for a moment, plays your preset&#39;s
+// key presses and clicks, and flips back to whatever you were doing.
+//
+// The window layout is in MainWindow.xaml. Build with build.ps1, which uses the
+// C# compiler that ships with Windows (C# 5, .NET Framework 4).
 
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using IOPath = System.IO.Path;
 
 [assembly: System.Reflection.AssemblyTitle(&quot;AFKinator&quot;)]
 [assembly: System.Reflection.AssemblyProduct(&quot;AFKinator&quot;)]
 [assembly: System.Reflection.AssemblyDescription(&quot;Prevents the Roblox 20-minute idle kick&quot;)]
-[assembly: System.Reflection.AssemblyVersion(&quot;1.0.0.0&quot;)]
-[assembly: System.Reflection.AssemblyFileVersion(&quot;1.0.0.0&quot;)]
+[assembly: System.Reflection.AssemblyVersion(&quot;2.1.0.0&quot;)]
+[assembly: System.Reflection.AssemblyFileVersion(&quot;2.1.0.0&quot;)]
+[assembly: System.Runtime.Versioning.TargetFramework(&quot;.NETFramework,Version=v4.6.2&quot;)]
 
 namespace AFKinator
 {
+    // =====================================================================
+    //  Windows API
+    // =====================================================================
+
     static class Native
     {
         [DllImport(&quot;user32.dll&quot;)] public static extern IntPtr GetForegroundWindow();
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetForegroundWindow(IntPtr h);
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool BringWindowToTop(IntPtr h);
         [DllImport(&quot;user32.dll&quot;)] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport(&quot;user32.dll&quot;)] public static extern bool IsIconic(IntPtr h);
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool IsWindow(IntPtr h);
-        [DllImport(&quot;user32.dll&quot;)] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
-        [DllImport(&quot;kernel32.dll&quot;)] public static extern uint GetCurrentThreadId();
-        [DllImport(&quot;user32.dll&quot;)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
-        [DllImport(&quot;kernel32.dll&quot;)] public static extern uint SetThreadExecutionState(uint flags);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool IsWindow(IntPtr h);
+        [DllImport(&quot;user32.dll&quot;)] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport(&quot;kernel32.dll&quot;)] static extern uint GetCurrentThreadId();
+        [DllImport(&quot;user32.dll&quot;)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
+        [DllImport(&quot;kernel32.dll&quot;)] static extern uint SetThreadExecutionState(uint flags);
         [DllImport(&quot;user32.dll&quot;)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
         [DllImport(&quot;user32.dll&quot;)] public static extern bool UnregisterHotKey(IntPtr h, int id);
-        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetProcessDPIAware();
+        [DllImport(&quot;user32.dll&quot;)] public static extern uint MapVirtualKey(uint code, uint mapType);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool GetCursorPos(out POINT p);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetCursorPos(int x, int y);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool GetClientRect(IntPtr h, out RECT r);
+        [DllImport(&quot;user32.dll&quot;)] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+        [DllImport(&quot;user32.dll&quot;)] static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport(&quot;user32.dll&quot;)] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        [DllImport(&quot;user32.dll&quot;)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
 
-        [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
-        [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
-        [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
-        [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
-        [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
+        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize, dwTime; }
+        [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+        [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
+
+        public const int SW_MINIMIZE = 6, SW_RESTORE = 9;
 
         public static uint UserIdleMs()
         {
@@ -67,405 +105,1513 @@ namespace AFKinator
             return unchecked((uint)Environment.TickCount - lii.dwTime);
         }
 
+        // Keeps the PC awake. Applies to the calling thread, so always call it from the UI thread.
         public static void KeepAwake(bool on)
         {
-            // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, or just ES_CONTINUOUS to clear
             SetThreadExecutionState(on ? 0x80000001u : 0x80000000u);
         }
 
-        static bool Focus(IntPtr h)
+        // The part of the window the game draws in, in screen coordinates.
+        public static bool GetClientArea(IntPtr h, out RECT area)
+        {
+            area = new RECT();
+            RECT r;
+            POINT origin = new POINT();
+            if (!GetClientRect(h, out r) || !ClientToScreen(h, ref origin)) return false;
+            area.Left = origin.X; area.Top = origin.Y;
+            area.Right = origin.X + r.Right; area.Bottom = origin.Y + r.Bottom;
+            return r.Right &gt; 0 &amp;&amp; r.Bottom &gt; 0;
+        }
+
+        public static bool WindowIsAt(IntPtr h, int x, int y)
+        {
+            POINT p = new POINT(); p.X = x; p.Y = y;
+            return GetAncestor(WindowFromPoint(p), 2 /*GA_ROOT*/) == h;
+        }
+
+        public static bool Focus(IntPtr h)
         {
             if (h == IntPtr.Zero || !IsWindow(h)) return false;
-            IntPtr fg = GetForegroundWindow();
-            uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero);
-            uint me = GetCurrentThreadId();
-            bool attached = fgThread != 0 &amp;&amp; fgThread != me &amp;&amp; AttachThreadInput(me, fgThread, true);
-            BringWindowToTop(h);
-            bool ok = SetForegroundWindow(h);
-            if (attached) AttachThreadInput(me, fgThread, false);
-            return ok;
-        }
-
-        static void Key(ushort scan, bool up)
-        {
-            INPUT[] inp = new INPUT[1];
-            inp[0].type = 1; // keyboard
-            inp[0].u.ki.wScan = scan;
-            inp[0].u.ki.dwFlags = 0x8u | (up ? 0x2u : 0u); // SCANCODE (| KEYUP)
-            SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        // Briefly focus the Roblox window, tap a key, then give focus back.
-        public static bool Nudge(IntPtr roblox, ushort scan)
-        {
-            IntPtr previous = GetForegroundWindow();
-            bool wasMinimized = IsIconic(roblox);
-            if (wasMinimized) { ShowWindow(roblox, 9 /*RESTORE*/); Thread.Sleep(300); }
-
-            if (!Focus(roblox)) { Thread.Sleep(100); Focus(roblox); }
-            Thread.Sleep(150);
-            bool focused = GetForegroundWindow() == roblox;
-            if (focused)
+            for (int attempt = 0; attempt &lt; 5; attempt++)
             {
-                Key(scan, false);
-                Thread.Sleep(90);
-                Key(scan, true);
-                Thread.Sleep(100);
-            }
+                IntPtr fg = GetForegroundWindow();
+                if (fg == h) return true;
 
-            if (wasMinimized) ShowWindow(roblox, 6 /*MINIMIZE*/);
-            if (previous != roblox) Focus(previous);
-            return focused;
+                // Windows only lets the program that got the last input change the active window.
+                // Tapping a key code that isn&#39;t assigned to anything meets that rule harmlessly.
+                if (attempt &gt; 0) { SendKey(0xE8, 0, 0); SendKey(0xE8, 0, 2); }
+
+                uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero);
+                uint me = GetCurrentThreadId();
+                bool attached = fgThread != 0 &amp;&amp; fgThread != me &amp;&amp; AttachThreadInput(me, fgThread, true);
+                BringWindowToTop(h);
+                SetForegroundWindow(h);
+                if (attached) AttachThreadInput(me, fgThread, false);
+                Thread.Sleep(60);
+            }
+            return GetForegroundWindow() == h;
+        }
+
+        static void SendKey(ushort vk, ushort scan, uint flags)
+        {
+            INPUT[] i = new INPUT[1];
+            i[0].type = 1;
+            i[0].u.ki.wVk = vk; i[0].u.ki.wScan = scan; i[0].u.ki.dwFlags = flags;
+            SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        static void SendMouse(int dx, int dy, uint flags)
+        {
+            INPUT[] i = new INPUT[1];
+            i[0].type = 0;
+            i[0].u.mi.dx = dx; i[0].u.mi.dy = dy; i[0].u.mi.dwFlags = flags;
+            SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // Games read hardware scan codes more reliably than virtual keys.
+        public static void TapKey(int vk)
+        {
+            uint code = MapVirtualKey((uint)vk, 4 /*VK_TO_VSC_EX*/);
+            uint flags = 0x8; // SCANCODE
+            // Arrows, Home/End etc. share scan codes with the numpad; EXTENDEDKEY tells them apart.
+            // Windows doesn&#39;t reliably report it for those keys, so they&#39;re listed here.
+            if ((code &amp; 0xFF00) != 0 || (vk &gt;= 0x21 &amp;&amp; vk &lt;= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5D ||
+                vk == 0x6F || vk == 0x90 || vk == 0xA3 || vk == 0xA5) flags |= 0x1;
+            SendKey(0, (ushort)(code &amp; 0xFF), flags);
+            Thread.Sleep(90);
+            SendKey(0, (ushort)(code &amp; 0xFF), flags | 0x2);
+        }
+
+        public static void Click(int x, int y, bool right)
+        {
+            SetCursorPos(x, y);
+            // A tiny wiggle, so the game notices the mouse has arrived before the click.
+            SendMouse(1, 0, 0x1); Thread.Sleep(30);
+            SendMouse(-1, 0, 0x1); Thread.Sleep(30);
+            SetCursorPos(x, y); Thread.Sleep(40);
+            SendMouse(0, 0, right ? 0x8u : 0x2u);
+            Thread.Sleep(80);
+            SendMouse(0, 0, right ? 0x10u : 0x4u);
         }
     }
 
-    class KeyChoice
+    static class KeyNames
     {
-        public string Name; public string Label; public ushort Scan;
-        public KeyChoice(string name, string label, ushort scan) { Name = name; Label = label; Scan = scan; }
-        public override string ToString() { return Label; }
-    }
-
-    class MainForm : Form
-    {
-        const int HOTKEY_ID = 1;
-        const int WM_HOTKEY = 0x0312;
-
-        static readonly KeyChoice[] KeyChoices = {
-            new KeyChoice(&quot;Space&quot;, &quot;Space (jump)&quot;, 0x39),
-            new KeyChoice(&quot;W&quot;, &quot;W (forward)&quot;, 0x11),
-            new KeyChoice(&quot;A&quot;, &quot;A (left)&quot;, 0x1E),
-            new KeyChoice(&quot;S&quot;, &quot;S (back)&quot;, 0x1F),
-            new KeyChoice(&quot;D&quot;, &quot;D (right)&quot;, 0x20),
-            new KeyChoice(&quot;E&quot;, &quot;E&quot;, 0x12),
-            new KeyChoice(&quot;Q&quot;, &quot;Q&quot;, 0x10),
+        static readonly Dictionary&lt;int, string&gt; Names = new Dictionary&lt;int, string&gt; {
+            {0x08,&quot;Backspace&quot;},{0x09,&quot;Tab&quot;},{0x0D,&quot;Enter&quot;},{0x10,&quot;Shift&quot;},{0x11,&quot;Ctrl&quot;},{0x12,&quot;Alt&quot;},{0x13,&quot;Pause&quot;},
+            {0x14,&quot;Caps Lock&quot;},{0x1B,&quot;Esc&quot;},{0x20,&quot;Space&quot;},{0x21,&quot;Page Up&quot;},{0x22,&quot;Page Down&quot;},{0x23,&quot;End&quot;},{0x24,&quot;Home&quot;},
+            {0x25,&quot;Left arrow&quot;},{0x26,&quot;Up arrow&quot;},{0x27,&quot;Right arrow&quot;},{0x28,&quot;Down arrow&quot;},{0x2D,&quot;Insert&quot;},{0x2E,&quot;Delete&quot;},
+            {0x6A,&quot;Numpad *&quot;},{0x6B,&quot;Numpad +&quot;},{0x6D,&quot;Numpad -&quot;},{0x6E,&quot;Numpad .&quot;},{0x6F,&quot;Numpad /&quot;},
+            {0x90,&quot;Num Lock&quot;},{0x91,&quot;Scroll Lock&quot;},{0xA0,&quot;Left Shift&quot;},{0xA1,&quot;Right Shift&quot;},{0xA2,&quot;Left Ctrl&quot;},
+            {0xA3,&quot;Right Ctrl&quot;},{0xA4,&quot;Left Alt&quot;},{0xA5,&quot;Right Alt&quot;}
         };
 
-        NumericUpDown intervalBox;
-        ComboBox keyBox;
-        Button hotkeyButton, startButton, stopButton;
-        Label statusLabel, lastLabel;
-        CheckBox beepBox;
-        System.Windows.Forms.Timer timer;
-
-        Keys hotkey = Keys.F8;
-        bool capturingHotkey;
-        bool running;
-        DateTime nextNudge;
-        string settingsPath;
-
-        public MainForm()
+        public static string Of(int vk)
         {
-            Text = &quot;AFKinator&quot;;
-            Font = new Font(&quot;Segoe UI&quot;, 9F);
-            AutoScaleMode = AutoScaleMode.Font;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            KeyPreview = true;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            string s;
+            if (Names.TryGetValue(vk, out s)) return s;
+            if (vk &gt;= 0x60 &amp;&amp; vk &lt;= 0x69) return &quot;Numpad &quot; + (vk - 0x60);
+            if (vk &gt;= 0x70 &amp;&amp; vk &lt;= 0x87) return &quot;F&quot; + (vk - 0x6F);
+            uint c = Native.MapVirtualKey((uint)vk, 2 /*VK_TO_CHAR*/) &amp; 0x7FFF;
+            return c &gt; 32 ? ((char)c).ToString().ToUpper() : &quot;Key &quot; + vk;
+        }
+    }
 
-            var grid = new TableLayoutPanel();
-            grid.AutoSize = true;
-            grid.ColumnCount = 2;
-            grid.Padding = new Padding(12);
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            Controls.Add(grid);
+    // Two quiet, rounded notes: rising for start, falling for stop.
+    static class Chime
+    {
+        const int Rate = 44100;
+        const double Volume = 0.09; // of full scale
 
-            // Row: interval
-            intervalBox = new NumericUpDown();
-            intervalBox.Minimum = 1; intervalBox.Maximum = 19; intervalBox.Value = 10; intervalBox.Width = 55;
-            var minutes = new Label(); minutes.Text = &quot;minutes&quot;; minutes.AutoSize = true; minutes.Margin = new Padding(3, 6, 3, 3);
-            var intervalRow = new FlowLayoutPanel(); intervalRow.AutoSize = true; intervalRow.Margin = new Padding(0);
-            intervalRow.Controls.Add(intervalBox); intervalRow.Controls.Add(minutes);
-            AddRow(grid, &quot;Press a key every:&quot;, intervalRow);
-
-            // Row: key
-            keyBox = new ComboBox();
-            keyBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            keyBox.Width = 140;
-            keyBox.Items.AddRange(KeyChoices);
-            keyBox.SelectedIndex = 0;
-            AddRow(grid, &quot;Key to press in Roblox:&quot;, keyBox);
-
-            // Row: hotkey
-            hotkeyButton = new Button();
-            hotkeyButton.Width = 140;
-            hotkeyButton.Click += delegate { BeginHotkeyCapture(); };
-            AddRow(grid, &quot;Start/stop hotkey:&quot;, hotkeyButton);
-            new ToolTip().SetToolTip(hotkeyButton, &quot;Click, then press the key or key combo you want (Esc to cancel)&quot;);
-
-            // Row: start / stop
-            startButton = new Button(); startButton.Width = 120; startButton.Height = 34;
-            stopButton = new Button(); stopButton.Width = 120; stopButton.Height = 34;
-            startButton.Click += delegate { SetRunning(true); };
-            stopButton.Click += delegate { SetRunning(false); };
-            var buttons = new FlowLayoutPanel(); buttons.AutoSize = true; buttons.Margin = new Padding(0, 10, 0, 4);
-            buttons.Controls.Add(startButton); buttons.Controls.Add(stopButton);
-            grid.Controls.Add(buttons); grid.SetColumnSpan(buttons, 2);
-
-            // Status
-            statusLabel = new Label(); statusLabel.AutoSize = true;
-            statusLabel.Font = new Font(&quot;Segoe UI&quot;, 10F, FontStyle.Bold);
-            statusLabel.Margin = new Padding(3, 4, 3, 2);
-            grid.Controls.Add(statusLabel); grid.SetColumnSpan(statusLabel, 2);
-
-            lastLabel = new Label(); lastLabel.AutoSize = true; lastLabel.ForeColor = Color.DimGray;
-            lastLabel.Text = &quot;No key presses sent yet.&quot;;
-            grid.Controls.Add(lastLabel); grid.SetColumnSpan(lastLabel, 2);
-
-            beepBox = new CheckBox(); beepBox.Text = &quot;Beep when starting/stopping&quot;; beepBox.AutoSize = true; beepBox.Checked = true;
-            beepBox.Margin = new Padding(3, 8, 3, 0);
-            grid.Controls.Add(beepBox); grid.SetColumnSpan(beepBox, 2);
-
-            LoadSettings();
-            intervalBox.ValueChanged += delegate { OnIntervalChanged(); SaveSettings(); };
-            keyBox.SelectedIndexChanged += delegate { SaveSettings(); };
-            beepBox.CheckedChanged += delegate { SaveSettings(); };
-
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = 250;
-            timer.Tick += delegate { OnTick(); };
-            timer.Start();
-
-            UpdateUi();
+        public static void Play(bool start)
+        {
+            Task.Run(() =&gt;
+            {
+                try
+                {
+                    using (MemoryStream wav = Make(start))
+                    using (System.Media.SoundPlayer player = new System.Media.SoundPlayer(wav)) player.PlaySync();
+                }
+                catch (InvalidOperationException) { } // no sound device: carry on silently
+            });
         }
 
-        static void AddRow(TableLayoutPanel grid, string text, Control control)
+        public static MemoryStream Make(bool start)
         {
-            var label = new Label(); label.Text = text; label.AutoSize = true; label.Margin = new Padding(3, 7, 10, 3);
-            grid.Controls.Add(label); grid.Controls.Add(control);
+            double[] notes = start ? new[] { 523.25, 783.99 } : new[] { 659.25, 440.0 };
+            const double gap = 0.11, length = 0.55;
+            int count = (int)(Rate * length);
+            MemoryStream stream = new MemoryStream();
+            BinaryWriter w = new BinaryWriter(stream);
+            w.Write(Encoding.ASCII.GetBytes(&quot;RIFF&quot;)); w.Write(36 + count * 2);
+            w.Write(Encoding.ASCII.GetBytes(&quot;WAVEfmt &quot;)); w.Write(16);
+            w.Write((short)1); w.Write((short)1); w.Write(Rate); w.Write(Rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes(&quot;data&quot;)); w.Write(count * 2);
+            for (int i = 0; i &lt; count; i++)
+            {
+                double t = (double)i / Rate, sum = 0;
+                for (int n = 0; n &lt; notes.Length; n++)
+                {
+                    double age = t - n * gap;
+                    if (age &lt; 0) continue;
+                    // Eases in over 15 ms and fades away, so there&#39;s no click or harsh edge.
+                    sum += Math.Sin(2 * Math.PI * notes[n] * age) * Math.Min(1, age / 0.015) * Math.Exp(-age * 9);
+                }
+                double fadeOut = Math.Min(1, (length - t) / 0.05);
+                w.Write((short)(sum * fadeOut * Volume * short.MaxValue));
+            }
+            w.Flush();
+            stream.Position = 0;
+            return stream;
+        }
+    }
+
+    // =====================================================================
+    //  Saved data
+    // =====================================================================
+
+    [DataContract]
+    class GameAction
+    {
+        [DataMember] public bool IsClick { get; set; }
+        [DataMember] public int Vk { get; set; }            // key presses
+        [DataMember] public bool RightButton { get; set; }  // clicks
+        [DataMember] public double X { get; set; }          // clicks: 0-1 across the game window,
+        [DataMember] public double Y { get; set; }          // so they still fit if it&#39;s moved or resized
+
+        public int Number { get; set; }
+        public bool IsKey { get { return !IsClick; } }
+        public bool CanMoveUp { get { return Number &gt; 1; } }
+        public string ButtonText { get { return RightButton ? &quot;Right&quot; : &quot;Left&quot;; } }
+        public string Title
+        {
+            get { return IsClick ? (RightButton ? &quot;Right click&quot; : &quot;Left click&quot;) : &quot;Press &quot; + KeyNames.Of(Vk); }
+        }
+        public string Detail
+        {
+            get
+            {
+                return IsClick ? string.Format(&quot;{0:0}% across, {1:0}% down the game window&quot;, X * 100, Y * 100) : &quot;Tapped once&quot;;
+            }
+        }
+        public GameAction Copy() { return (GameAction)MemberwiseClone(); }
+    }
+
+    [DataContract]
+    class Preset : INotifyPropertyChanged
+    {
+        string name = &quot;&quot;;
+        [DataMember] public string Name { get { return name; } set { name = value; Changed(&quot;Name&quot;); Changed(&quot;Initial&quot;); } }
+        [DataMember] public string GameName { get; set; }
+        [DataMember] public long PlaceId { get; set; }
+        [DataMember] public long UniverseId { get; set; }
+        [DataMember] public int Minutes { get; set; }
+        [DataMember] public List&lt;GameAction&gt; Actions { get; set; }
+
+        public ImageSource Icon { get; set; }
+        public ImageSource Cover { get; set; }
+        public string Subtitle { get { return string.IsNullOrEmpty(GameName) ? &quot;Any game&quot; : GameName; } }
+        public string Link { get { return PlaceId &gt; 0 ? &quot;https://www.roblox.com/games/&quot; + PlaceId : &quot;&quot;; } }
+        public string Initial
+        {
+            get
+            {
+                foreach (char c in name ?? &quot;&quot;) if (char.IsLetterOrDigit(c)) return char.ToUpper(c).ToString();
+                return &quot;?&quot;;
+            }
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        void Changed(string p) { if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(p)); }
+        public void GameChanged() { Changed(&quot;Subtitle&quot;); Changed(&quot;Icon&quot;); Changed(&quot;Cover&quot;); }
+
+        public static Preset Create(string name, int vk)
+        {
+            Preset p = new Preset { Name = name, Minutes = 10, Actions = new List&lt;GameAction&gt;() };
+            p.Actions.Add(new GameAction { Vk = vk });
+            return p;
+        }
+    }
+
+    [DataContract]
+    class AppData
+    {
+        [DataMember] public List&lt;Preset&gt; Presets { get; set; }
+        [DataMember] public int Selected { get; set; }
+        [DataMember] public int HotkeyVk { get; set; }
+        [DataMember] public int HotkeyMods { get; set; }   // 1 = Alt, 2 = Ctrl, 4 = Shift
+        [DataMember] public bool Beep { get; set; }
+    }
+
+    class Store
+    {
+        public readonly string Folder, ArtFolder;
+        readonly string file;
+
+        public Store(string folder)
+        {
+            Folder = folder;
+            ArtFolder = IOPath.Combine(folder, &quot;art&quot;);
+            file = IOPath.Combine(folder, &quot;presets.json&quot;);
+            Directory.CreateDirectory(ArtFolder);
+        }
+
+        public AppData Load()
+        {
+            AppData data = null;
+            if (File.Exists(file))
+            {
+                try { data = Json.Read&lt;AppData&gt;(File.ReadAllBytes(file)); }
+                catch (Exception)
+                {
+                    // Unreadable: keep a copy rather than saving over the user&#39;s presets.
+                    try { File.Copy(file, file + &quot;.broken&quot;, true); } catch (IOException) { }
+                }
+            }
+            if (data == null) data = FromVersion1();
+            if (data.Presets == null) data.Presets = new List&lt;Preset&gt;();
+            data.Presets.RemoveAll(p =&gt; p == null);
+            foreach (Preset p in data.Presets)
+            {
+                if (p.Actions == null) p.Actions = new List&lt;GameAction&gt;();
+                p.Actions.RemoveAll(a =&gt; a == null);
+                p.Minutes = Math.Max(1, Math.Min(19, p.Minutes));
+                LoadArt(p);
+            }
+            if (data.HotkeyVk == 0) data.HotkeyVk = 0x77; // F8
+            return data;
+        }
+
+        // Carries over the settings from AFKinator 1 (settings.ini).
+        AppData FromVersion1()
+        {
+            AppData data = new AppData { Presets = new List&lt;Preset&gt;(), HotkeyVk = 0x77, Beep = true };
+            Preset p = Preset.Create(&quot;My preset&quot;, 0x20);
+            data.Presets.Add(p);
+            try
+            {
+                string ini = IOPath.Combine(Folder, &quot;settings.ini&quot;);
+                if (!File.Exists(ini)) return data;
+                foreach (string line in File.ReadAllLines(ini))
+                {
+                    int eq = line.IndexOf(&#39;=&#39;);
+                    if (eq &lt; 0) continue;
+                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                    int n;
+                    if (k == &quot;interval&quot; &amp;&amp; int.TryParse(v, out n)) p.Minutes = n;
+                    else if (k == &quot;key&quot; &amp;&amp; v.Length == 1) p.Actions[0].Vk = v[0];
+                    else if (k == &quot;beep&quot;) data.Beep = v != &quot;0&quot;;
+                    else if (k == &quot;hotkey&quot; &amp;&amp; int.TryParse(v, out n) &amp;&amp; (n &amp; 0xFFFF) != 0)
+                    {
+                        data.HotkeyVk = n &amp; 0xFFFF;
+                        data.HotkeyMods = ((n &amp; 0x40000) != 0 ? 1 : 0) | ((n &amp; 0x20000) != 0 ? 2 : 0) | ((n &amp; 0x10000) != 0 ? 4 : 0);
+                    }
+                }
+            }
+            catch (IOException) { }
+            return data;
+        }
+
+        public void Save(AppData data)
+        {
+            // Write to a second file first, so a crash part-way can&#39;t lose the presets.
+            string temp = file + &quot;.tmp&quot;;
+            File.WriteAllBytes(temp, Json.Write(data));
+            if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
+        }
+
+        public string IconPath(long universe) { return IOPath.Combine(ArtFolder, universe + &quot;-icon.png&quot;); }
+        public string CoverPath(long universe) { return IOPath.Combine(ArtFolder, universe + &quot;-cover.png&quot;); }
+
+        public void LoadArt(Preset p)
+        {
+            p.Icon = p.UniverseId &gt; 0 ? LoadImage(IconPath(p.UniverseId), 96) : null;
+            p.Cover = p.UniverseId &gt; 0 ? LoadImage(CoverPath(p.UniverseId), 0) : null;
+        }
+
+        static ImageSource LoadImage(string path, int width)
+        {
+            if (!File.Exists(path)) return null;
+            try
+            {
+                BitmapImage b = new BitmapImage();
+                b.BeginInit();
+                b.CacheOption = BitmapCacheOption.OnLoad;
+                b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+                if (width &gt; 0) b.DecodePixelWidth = width;
+                b.UriSource = new Uri(path);
+                b.EndInit();
+                b.Freeze();
+                return b;
+            }
+            catch (Exception) { return null; } // a damaged picture shouldn&#39;t stop the app
+        }
+    }
+
+    static class Json
+    {
+        public static T Read&lt;T&gt;(byte[] bytes)
+        {
+            using (MemoryStream s = new MemoryStream(bytes))
+                return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(s);
+        }
+        public static byte[] Write&lt;T&gt;(T value)
+        {
+            using (MemoryStream s = new MemoryStream())
+            {
+                new DataContractJsonSerializer(typeof(T)).WriteObject(s, value);
+                return s.ToArray();
+            }
+        }
+    }
+
+    // =====================================================================
+    //  Roblox game lookup (public web API, no sign-in; only the game&#39;s ID is sent)
+    // =====================================================================
+
+    class GameInfo { public long PlaceId, UniverseId; public string Name; }
+
+    class LookupException : Exception { public LookupException(string m) : base(m) { } }
+
+    static class RobloxWeb
+    {
+        #pragma warning disable 649 // filled in by the JSON reader
+        [DataContract] class UniverseReply { [DataMember(Name = &quot;universeId&quot;)] public long? Id; }
+        [DataContract] class Game { [DataMember(Name = &quot;name&quot;)] public string Name; }
+        [DataContract] class GamesReply { [DataMember(Name = &quot;data&quot;)] public List&lt;Game&gt; Data; }
+        [DataContract] class Thumb
+        {
+            [DataMember(Name = &quot;state&quot;)] public string State;
+            [DataMember(Name = &quot;imageUrl&quot;)] public string Url;
+        }
+        [DataContract] class IconReply { [DataMember(Name = &quot;data&quot;)] public List&lt;Thumb&gt; Data; }
+        [DataContract] class GameThumbs { [DataMember(Name = &quot;thumbnails&quot;)] public List&lt;Thumb&gt; Thumbs; }
+        [DataContract] class CoverReply { [DataMember(Name = &quot;data&quot;)] public List&lt;GameThumbs&gt; Data; }
+        #pragma warning restore 649
+
+        static readonly HttpClient http = new HttpClient { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 8 &lt;&lt; 20 };
+
+        public static long ParsePlaceId(string link)
+        {
+            link = (link ?? &quot;&quot;).Trim();
+            Match m = Regex.Match(link, @&quot;^(\d{1,18})$&quot;);
+            if (!m.Success) m = Regex.Match(link, @&quot;roblox\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:games|experiences)/(\d{1,18})&quot;, RegexOptions.IgnoreCase);
+            if (!m.Success) m = Regex.Match(link, @&quot;roblox.*[?&amp;/]placeId=(\d{1,18})&quot;, RegexOptions.IgnoreCase);
+            if (m.Success) return long.Parse(m.Groups[1].Value);
+            if (Regex.IsMatch(link, @&quot;roblox\.com/share|ro\.blox\.com&quot;, RegexOptions.IgnoreCase))
+                throw new LookupException(&quot;Share links don&#39;t include the game&#39;s ID. Open the game&#39;s page in your browser and copy the address from there.&quot;);
+            throw new LookupException(&quot;That doesn&#39;t look like a Roblox game link. It should look like roblox.com/games/123456/...&quot;);
+        }
+
+        static async Task&lt;T&gt; Get&lt;T&gt;(string url)
+        {
+            return Json.Read&lt;T&gt;(await http.GetByteArrayAsync(url));
+        }
+
+        public static async Task&lt;GameInfo&gt; Lookup(string link, Store store)
+        {
+            long place = ParsePlaceId(link);
+            try
+            {
+                UniverseReply u = await Get&lt;UniverseReply&gt;(&quot;https://apis.roblox.com/universes/v1/places/&quot; + place + &quot;/universe&quot;);
+                if (u.Id == null) throw new LookupException(&quot;Roblox doesn&#39;t have a game with that ID.&quot;);
+                long id = u.Id.Value;
+
+                GamesReply g = await Get&lt;GamesReply&gt;(&quot;https://games.roblox.com/v1/games?universeIds=&quot; + id);
+                if (g.Data == null || g.Data.Count == 0) throw new LookupException(&quot;Roblox didn&#39;t return any details for that game.&quot;);
+
+                await SaveArt(&quot;https://thumbnails.roblox.com/v1/games/icons?universeIds=&quot; + id + &quot;&amp;size=256x256&amp;format=Png&amp;isCircular=false&quot;,
+                    b =&gt; { IconReply r = Json.Read&lt;IconReply&gt;(b); return r.Data == null ? null : r.Data.FirstOrDefault(); }, store.IconPath(id));
+                await SaveArt(&quot;https://thumbnails.roblox.com/v1/games/multiget/thumbnails?universeIds=&quot; + id + &quot;&amp;countPerUniverse=1&amp;defaults=true&amp;size=768x432&amp;format=Png&amp;isCircular=false&quot;,
+                    b =&gt;
+                    {
+                        CoverReply r = Json.Read&lt;CoverReply&gt;(b);
+                        GameThumbs t = r.Data == null ? null : r.Data.FirstOrDefault();
+                        return t == null || t.Thumbs == null ? null : t.Thumbs.FirstOrDefault();
+                    }, store.CoverPath(id));
+
+                return new GameInfo { PlaceId = place, UniverseId = id, Name = (g.Data[0].Name ?? &quot;&quot;).Trim() };
+            }
+            catch (HttpRequestException) { throw new LookupException(&quot;Couldn&#39;t reach Roblox. Check your connection and try again.&quot;); }
+            catch (TaskCanceledException) { throw new LookupException(&quot;Roblox took too long to answer. Try again in a moment.&quot;); }
+            catch (SerializationException) { throw new LookupException(&quot;Roblox sent back something unexpected. Try again later.&quot;); }
+        }
+
+        // Art is a bonus: if it can&#39;t be fetched, the game&#39;s name is still filled in.
+        static async Task SaveArt(string api, Func&lt;byte[], Thumb&gt; pick, string path)
+        {
+            try
+            {
+                for (int attempt = 0; attempt &lt; 3; attempt++)
+                {
+                    Thumb t = pick(await http.GetByteArrayAsync(api));
+                    if (t != null &amp;&amp; t.State == &quot;Completed&quot; &amp;&amp; t.Url != null)
+                    {
+                        Uri uri = new Uri(t.Url);
+                        if (uri.Scheme != &quot;https&quot; || !uri.Host.EndsWith(&quot;.rbxcdn.com&quot;)) return;
+                        File.WriteAllBytes(path, await http.GetByteArrayAsync(uri));
+                        return;
+                    }
+                    if (t == null || t.State != &quot;Pending&quot;) return;
+                    await Task.Delay(700); // Roblox is still making the picture
+                }
+            }
+            catch (HttpRequestException) { }
+            catch (TaskCanceledException) { }
+            catch (SerializationException) { }
+            catch (IOException) { }
+        }
+    }
+
+    // =====================================================================
+    //  Playing a preset in the Roblox window
+    // =====================================================================
+
+    static class Player
+    {
+        public static string ProcessName = &quot;RobloxPlayerBeta&quot;;
+        public static volatile bool Cancel;
+
+        public static List&lt;IntPtr&gt; Windows()
+        {
+            List&lt;IntPtr&gt; list = new List&lt;IntPtr&gt;();
+            foreach (Process p in Process.GetProcessesByName(ProcessName))
+                using (p) if (p.MainWindowHandle != IntPtr.Zero) list.Add(p.MainWindowHandle);
+            return list;
+        }
+
+        // Returns null if everything was sent, otherwise what went wrong. &quot;sent&quot; is how many actions got through.
+        // Runs on a background thread.
+        public static string Play(IntPtr game, List&lt;GameAction&gt; actions, out int sent)
+        {
+            sent = 0;
+            IntPtr previous = Native.GetForegroundWindow();
+            Native.POINT cursor;
+            bool haveCursor = Native.GetCursorPos(out cursor);
+            bool wasMinimized = Native.IsIconic(game), clicked = false;
+            string problem = null;
+
+            if (wasMinimized) { Native.ShowWindow(game, Native.SW_RESTORE); Thread.Sleep(300); }
+            if (!Native.Focus(game)) problem = &quot;Couldn&#39;t switch to Roblox&quot;;
+            else
+            {
+                Thread.Sleep(150);
+                foreach (GameAction a in actions)
+                {
+                    if (Cancel) { problem = &quot;Stopped&quot;; break; }
+                    // Never type or click into another program if you switch away part-way through.
+                    if (Native.GetForegroundWindow() != game) { problem = &quot;Interrupted because you switched windows&quot;; break; }
+                    if (a.IsClick)
+                    {
+                        Native.RECT r;
+                        if (!Native.GetClientArea(game, out r)) { problem = &quot;Couldn&#39;t find the game window&quot;; break; }
+                        int x = r.Left + (int)Math.Min(r.Right - r.Left - 1, a.X * (r.Right - r.Left));
+                        int y = r.Top + (int)Math.Min(r.Bottom - r.Top - 1, a.Y * (r.Bottom - r.Top));
+                        if (!Native.WindowIsAt(game, x, y)) { problem = &quot;A click was skipped because another window covers that spot&quot;; continue; }
+                        Native.Click(x, y, a.RightButton);
+                        clicked = true;
+                    }
+                    else Native.TapKey(a.Vk);
+                    sent++;
+                    Thread.Sleep(200);
+                }
+            }
+
+            if (clicked &amp;&amp; haveCursor) Native.SetCursorPos(cursor.X, cursor.Y);
+            bool stillInGame = Native.GetForegroundWindow() == game;
+            if (wasMinimized) Native.ShowWindow(game, Native.SW_MINIMIZE);
+            if (previous != game &amp;&amp; (stillInGame || wasMinimized)) Native.Focus(previous);
+            return problem;
+        }
+    }
+
+    // A see-through sheet over the Roblox window: click it to choose a spot.
+    class SpotPicker : Window
+    {
+        readonly Native.RECT area;
+        public bool Picked, RightButton;
+        public double SpotX, SpotY;
+
+        public SpotPicker(Native.RECT area, List&lt;GameAction&gt; existing)
+        {
+            this.area = area;
+            Title = &quot;AFKinator - choose a spot&quot;;
+            WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; AllowsTransparency = true;
+            ShowInTaskbar = false; Topmost = true; Cursor = Cursors.Cross;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = Top = 0; Width = Height = 100;
+            Background = new SolidColorBrush(Color.FromArgb(120, 8, 11, 24));
+
+            Grid grid = new Grid();
+            Canvas marks = new Canvas();
+            grid.Children.Add(marks);
+            Border tip = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(20, 26, 48)),
+                BorderBrush = new LinearGradientBrush(Color.FromRgb(40, 200, 120), Color.FromRgb(91, 108, 255), 0),
+                BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(12), Padding = new Thickness(18, 10, 18, 11),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(10, 24, 10, 0), IsHitTestVisible = false,
+                Child = new TextBlock
+                {
+                    Text = &quot;Left-click or right-click the spot you want AFKinator to click. Esc to cancel.&quot;,
+                    Foreground = Brushes.White, FontFamily = new FontFamily(&quot;Segoe UI&quot;), FontSize = 14, TextWrapping = TextWrapping.Wrap
+                }
+            };
+            grid.Children.Add(tip);
+            Content = grid;
+
+            marks.SizeChanged += delegate
+            {
+                marks.Children.Clear();
+                foreach (GameAction a in existing.Where(e =&gt; e.IsClick))
+                {
+                    Border dot = new Border
+                    {
+                        Width = 26, Height = 26, CornerRadius = new CornerRadius(13), IsHitTestVisible = false,
+                        Background = new SolidColorBrush(Color.FromArgb(220, 40, 170, 160)),
+                        Child = new TextBlock
+                        {
+                            Text = a.Number.ToString(), Foreground = Brushes.White, FontWeight = FontWeights.Bold,
+                            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                        }
+                    };
+                    Canvas.SetLeft(dot, a.X * marks.ActualWidth - 13);
+                    Canvas.SetTop(dot, a.Y * marks.ActualHeight - 13);
+                    marks.Children.Add(dot);
+                }
+            };
+
+            // Place it in real screen pixels, so it lines up whatever the display scaling is.
+            SourceInitialized += delegate
+            {
+                Native.SetWindowPos(new WindowInteropHelper(this).Handle, new IntPtr(-1), area.Left, area.Top,
+                    area.Right - area.Left, area.Bottom - area.Top, 0);
+            };
+            Loaded += delegate { Native.Focus(new WindowInteropHelper(this).Handle); };
+            KeyDown += (s, e) =&gt; { if (e.Key == Key.Escape) Close(); };
+            MouseUp += OnMouseUp;
+        }
+
+        void OnMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left &amp;&amp; e.ChangedButton != MouseButton.Right) return;
+            Native.POINT p;
+            Native.GetCursorPos(out p);
+            SpotX = Clamp((p.X - area.Left + 0.5) / (area.Right - area.Left));
+            SpotY = Clamp((p.Y - area.Top + 0.5) / (area.Bottom - area.Top));
+            RightButton = e.ChangedButton == MouseButton.Right;
+            Picked = true;
+            Close();
+        }
+
+        static double Clamp(double v) { return Math.Max(0, Math.Min(1, v)); }
+    }
+
+    // =====================================================================
+    //  Main window
+    // =====================================================================
+
+    class MainController
+    {
+        const int HOTKEY_ID = 1, WM_HOTKEY = 0x0312;
+
+        public readonly Window Window;
+        readonly Store store;
+        readonly AppData data;
+        readonly ObservableCollection&lt;Preset&gt; presets;
+        readonly DispatcherTimer tick, saveTimer;
+
+        readonly ListBox presetList;
+        readonly TextBox nameBox, linkBox;
+        readonly TextBlock linkStatus, intervalText, statusText, detailText, overlayTitle, overlayText, noActions, hotkeyWarning;
+        readonly Button startButton, testButton, fetchButton, hotkeyButton, overlayOk, overlayCancel;
+        readonly Slider intervalSlider;
+        readonly CheckBox beepBox;
+        readonly ItemsControl actionList;
+        readonly FrameworkElement overlay, hero;
+        readonly Ellipse statusDot;
+
+        IntPtr handle;
+        bool loadingPreset, running, playing, picking;
+        DateTime nextRun;
+        string waitNote, lastResult = &quot;Nothing sent yet&quot;;
+
+        // What the &quot;press a key&quot; / &quot;are you sure&quot; panel does with its answer.
+        Action&lt;Key&gt; onKeyCaptured;
+        Action onConfirmed;
+
+        T Find&lt;T&gt;(string name) where T : class { return (T)Window.FindName(name); }
+
+        public MainController(Store store)
+        {
+            this.store = store;
+            data = store.Load();
+            if (data.Presets.Count == 0) data.Presets.Add(Preset.Create(&quot;My preset&quot;, 0x20));
+            presets = new ObservableCollection&lt;Preset&gt;(data.Presets);
+
+            using (Stream s = typeof(MainController).Assembly.GetManifestResourceStream(&quot;MainWindow.xaml&quot;))
+                Window = (Window)XamlReader.Load(s);
+
+            presetList = Find&lt;ListBox&gt;(&quot;PresetList&quot;); nameBox = Find&lt;TextBox&gt;(&quot;NameBox&quot;); linkBox = Find&lt;TextBox&gt;(&quot;LinkBox&quot;);
+            linkStatus = Find&lt;TextBlock&gt;(&quot;LinkStatus&quot;); intervalText = Find&lt;TextBlock&gt;(&quot;IntervalText&quot;);
+            statusText = Find&lt;TextBlock&gt;(&quot;StatusText&quot;); detailText = Find&lt;TextBlock&gt;(&quot;DetailText&quot;);
+            overlayTitle = Find&lt;TextBlock&gt;(&quot;OverlayTitle&quot;); overlayText = Find&lt;TextBlock&gt;(&quot;OverlayText&quot;);
+            noActions = Find&lt;TextBlock&gt;(&quot;NoActions&quot;); hotkeyWarning = Find&lt;TextBlock&gt;(&quot;HotkeyWarning&quot;);
+            startButton = Find&lt;Button&gt;(&quot;StartButton&quot;); testButton = Find&lt;Button&gt;(&quot;TestButton&quot;); fetchButton = Find&lt;Button&gt;(&quot;FetchButton&quot;);
+            hotkeyButton = Find&lt;Button&gt;(&quot;HotkeyButton&quot;); overlayOk = Find&lt;Button&gt;(&quot;OverlayOk&quot;); overlayCancel = Find&lt;Button&gt;(&quot;OverlayCancel&quot;);
+            intervalSlider = Find&lt;Slider&gt;(&quot;IntervalSlider&quot;); beepBox = Find&lt;CheckBox&gt;(&quot;BeepBox&quot;);
+            actionList = Find&lt;ItemsControl&gt;(&quot;ActionList&quot;); overlay = Find&lt;FrameworkElement&gt;(&quot;Overlay&quot;); hero = Find&lt;FrameworkElement&gt;(&quot;Hero&quot;);
+            statusDot = Find&lt;Ellipse&gt;(&quot;StatusDot&quot;);
+
+            try
+            {
+                Window.Icon = Imaging.CreateBitmapSourceFromHIcon(
+                    System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location).Handle,
+                    Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            }
+            catch (Exception) { } // only cosmetic
+            Window.Height = Math.Min(Window.Height, SystemParameters.WorkArea.Height - 20);
+            Window.Width = Math.Min(Window.Width, SystemParameters.WorkArea.Width - 20);
+
+            saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            saveTimer.Tick += delegate { SaveNow(); };
+            tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            tick.Tick += delegate { OnTick(); };
+
+            WireEvents();
+            beepBox.IsChecked = data.Beep;
+            presetList.ItemsSource = presets;
+            presetList.SelectedIndex = Math.Max(0, Math.Min(presets.Count - 1, data.Selected));
+            UpdateStatus();
+            tick.Start();
+        }
+
+        Preset Current { get { return (Preset)presetList.SelectedItem; } }
+
+        void WireEvents()
+        {
+            Find&lt;Button&gt;(&quot;MinimizeButton&quot;).Click += delegate { Window.WindowState = WindowState.Minimized; };
+            Find&lt;Button&gt;(&quot;CloseButton&quot;).Click += delegate { Window.Close(); };
+            Window.StateChanged += delegate
+            {
+                // Borderless windows hang slightly off the screen when maximized.
+                Find&lt;Grid&gt;(&quot;Root&quot;).Margin = new Thickness(Window.WindowState == WindowState.Maximized ? 7 : 0);
+            };
+
+            presetList.SelectionChanged += delegate { ShowPreset(); };
+            Find&lt;Button&gt;(&quot;NewButton&quot;).Click += delegate
+            {
+                AddPreset(Preset.Create(UniqueName(&quot;New preset&quot;), 0x20));
+                linkBox.Focus();
+            };
+            Find&lt;Button&gt;(&quot;DuplicateButton&quot;).Click += delegate { DuplicatePreset(); };
+            Find&lt;Button&gt;(&quot;DeleteButton&quot;).Click += delegate
+            {
+                Preset p = Current;
+                Confirm(&quot;Delete this preset?&quot;, &quot;\&quot;&quot; + p.Name + &quot;\&quot; will be removed. This can&#39;t be undone.&quot;, &quot;Delete&quot;, () =&gt; DeletePreset(p));
+            };
+
+            nameBox.TextChanged += delegate { if (!loadingPreset) { Current.Name = nameBox.Text; SaveSoon(); } };
+            nameBox.LostKeyboardFocus += delegate { if (nameBox.Text.Trim() == &quot;&quot;) nameBox.Text = UniqueName(&quot;New preset&quot;); };
+            nameBox.KeyDown += (s, e) =&gt; { if (e.Key == Key.Enter) Keyboard.ClearFocus(); };
+
+            fetchButton.Click += async delegate { await FetchGame(); };
+            linkBox.KeyDown += async (s, e) =&gt; { if (e.Key == Key.Enter) await FetchGame(); };
+            DataObject.AddPastingHandler(linkBox, (s, e) =&gt;
+                Window.Dispatcher.BeginInvoke(new Action(async () =&gt; await FetchGame()), DispatcherPriority.Background));
+
+            intervalSlider.ValueChanged += delegate
+            {
+                int m = (int)intervalSlider.Value;
+                intervalText.Text = m == 1 ? &quot;1 minute&quot; : m + &quot; minutes&quot;;
+                if (loadingPreset) return;
+                Current.Minutes = m;
+                ClampNextRun();
+                SaveSoon();
+            };
+            beepBox.Click += delegate { data.Beep = beepBox.IsChecked == true; SaveSoon(); };
+
+            Find&lt;Button&gt;(&quot;AddKeyButton&quot;).Click += delegate { CaptureActionKey(null); };
+            Find&lt;Button&gt;(&quot;AddClickButton&quot;).Click += delegate { PickSpot(null); };
+            actionList.AddHandler(Button.ClickEvent, new RoutedEventHandler(OnActionButton));
+
+            hotkeyButton.Click += delegate { CaptureHotkey(); };
+            startButton.Click += delegate { SetRunning(!running); };
+            testButton.Click += async delegate { await PlayNow(true); };
+
+            overlayCancel.Click += delegate { CloseOverlay(); };
+            overlayOk.Click += delegate { Action a = onConfirmed; CloseOverlay(); if (a != null) a(); };
+            Window.PreviewKeyDown += OnPreviewKeyDown;
+            Window.Deactivated += delegate { if (onKeyCaptured != null) CloseOverlay(); };
+
+            Window.SourceInitialized += delegate
+            {
+                handle = new WindowInteropHelper(Window).Handle;
+                HwndSource.FromHwnd(handle).AddHook(WndProc);
+                RegisterHotkey();
+            };
+            Window.Closing += delegate
+            {
+                Player.Cancel = true;
+                Native.UnregisterHotKey(handle, HOTKEY_ID);
+                Native.KeepAwake(false);
+                SaveNow();
+            };
+        }
+
+        // ---------- Presets ----------
+
+        void ShowPreset()
+        {
+            Preset p = Current;
+            if (p == null) return;
+            loadingPreset = true;
+            hero.DataContext = p;
+            nameBox.Text = p.Name;
+            linkBox.Text = p.Link;
+            SetLinkStatus(&quot;Fills in the game&#39;s name and cover art for you.&quot;, false);
+            intervalSlider.Value = p.Minutes;
+            loadingPreset = false;
+            RefreshActions();
+            ClampNextRun();
+            SaveSoon();
+        }
+
+        void AddPreset(Preset p)
+        {
+            presets.Add(p);
+            presetList.SelectedItem = p;
+            presetList.ScrollIntoView(p);
+            SaveSoon();
+        }
+
+        void DuplicatePreset()
+        {
+            Preset p = Current;
+            AddPreset(new Preset
+            {
+                Name = UniqueName(p.Name), GameName = p.GameName, PlaceId = p.PlaceId, UniverseId = p.UniverseId,
+                Minutes = p.Minutes, Actions = p.Actions.Select(a =&gt; a.Copy()).ToList(), Icon = p.Icon, Cover = p.Cover
+            });
+        }
+
+        void DeletePreset(Preset p)
+        {
+            int i = presets.IndexOf(p);
+            if (i &lt; 0) return;
+            if (running &amp;&amp; p == Current) SetRunning(false);
+            if (presets.Count == 1) presets.Add(Preset.Create(&quot;My preset&quot;, 0x20));
+            presets.Remove(p);
+            presetList.SelectedIndex = Math.Min(i, presets.Count - 1);
+            SaveSoon();
+        }
+
+        // &quot;Adopt Me!&quot; -&gt; &quot;Adopt Me! (2)&quot; when that name is taken, so each game can have several presets.
+        string UniqueName(string wanted)
+        {
+            string root = Regex.Replace(wanted.Trim(), @&quot; \(\d+\)$&quot;, &quot;&quot;), name = root;
+            for (int n = 2; presets.Any(p =&gt; p.Name == name); n++) name = root + &quot; (&quot; + n + &quot;)&quot;;
+            return name;
+        }
+
+        async Task FetchGame()
+        {
+            Preset p = Current;
+            if (!fetchButton.IsEnabled || p == null) return;
+            fetchButton.IsEnabled = false;
+            SetLinkStatus(&quot;Looking up the game...&quot;, false);
+            try
+            {
+                GameInfo g = await RobloxWeb.Lookup(linkBox.Text, store);
+                // Keep a name you typed yourself; replace one that was filled in automatically.
+                string root = Regex.Replace(p.Name.Trim(), @&quot; \(\d+\)$&quot;, &quot;&quot;);
+                bool autoNamed = root == &quot;&quot; || root == &quot;New preset&quot; || root == &quot;My preset&quot; || root == p.GameName;
+                bool newGame = p.GameName != g.Name;
+                p.GameName = g.Name; p.PlaceId = g.PlaceId; p.UniverseId = g.UniverseId;
+                if (autoNamed &amp;&amp; newGame &amp;&amp; g.Name != &quot;&quot;) p.Name = UniqueName(g.Name);
+                store.LoadArt(p);
+                p.GameChanged();
+                if (p == Current)
+                {
+                    loadingPreset = true;
+                    nameBox.Text = p.Name; linkBox.Text = p.Link;
+                    loadingPreset = false;
+                    SetLinkStatus(&quot;Found &quot; + g.Name + (p.Cover == null ? &quot; (no cover art available)&quot; : &quot;&quot;), false);
+                }
+                SaveSoon();
+            }
+            catch (LookupException ex) { if (p == Current) SetLinkStatus(ex.Message, true); }
+            finally { fetchButton.IsEnabled = true; }
+        }
+
+        void SetLinkStatus(string text, bool error)
+        {
+            linkStatus.Text = text;
+            linkStatus.Foreground = (Brush)Window.Resources[error ? &quot;Danger&quot; : &quot;Muted&quot;];
+        }
+
+        void SaveSoon() { saveTimer.Stop(); saveTimer.Start(); }
+
+        void SaveNow()
+        {
+            saveTimer.Stop();
+            data.Presets = presets.ToList();
+            data.Selected = Math.Max(0, presetList.SelectedIndex);
+            try { store.Save(data); }
+            catch (Exception ex)
+            {
+                if (!(ex is IOException) &amp;&amp; !(ex is UnauthorizedAccessException)) throw;
+                lastResult = &quot;Couldn&#39;t save your presets: &quot; + ex.Message;
+            }
+        }
+
+        // ---------- Actions ----------
+
+        void RefreshActions()
+        {
+            List&lt;GameAction&gt; list = Current.Actions;
+            for (int i = 0; i &lt; list.Count; i++) list[i].Number = i + 1;
+            actionList.ItemsSource = null;
+            actionList.ItemsSource = list;
+            noActions.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (running &amp;&amp; list.Count == 0) SetRunning(false);
+            UpdateStatus();
+        }
+
+        void ActionsChanged() { RefreshActions(); SaveSoon(); }
+
+        void OnActionButton(object sender, RoutedEventArgs e)
+        {
+            Button b = e.OriginalSource as Button;
+            GameAction a = b == null ? null : b.DataContext as GameAction;
+            if (a == null) return;
+            List&lt;GameAction&gt; list = Current.Actions;
+            switch ((string)b.Tag)
+            {
+                case &quot;remove&quot;: list.Remove(a); ActionsChanged(); break;
+                case &quot;button&quot;: a.RightButton = !a.RightButton; ActionsChanged(); break;
+                case &quot;key&quot;: CaptureActionKey(a); break;
+                case &quot;spot&quot;: PickSpot(a); break;
+                case &quot;up&quot;:
+                    int i = list.IndexOf(a);
+                    if (i &gt; 0) { list.RemoveAt(i); list.Insert(i - 1, a); ActionsChanged(); }
+                    break;
+            }
+        }
+
+        void CaptureActionKey(GameAction existing)
+        {
+            Preset p = Current;
+            CaptureKey(&quot;Press a key&quot;, &quot;Any key works, including Shift, arrows and F-keys. Esc to cancel.&quot;, key =&gt;
+            {
+                int vk = KeyInterop.VirtualKeyFromKey(key);
+                if (key == Key.LWin || key == Key.RWin || key == Key.Pause || Native.MapVirtualKey((uint)vk, 4) == 0)
+                { overlayText.Text = &quot;That key can&#39;t be used. Try another one, or Esc to cancel.&quot;; return; }
+                if (vk == data.HotkeyVk)
+                { overlayText.Text = KeyNames.Of(vk) + &quot; is your start/stop hotkey. Try another key, or Esc to cancel.&quot;; return; }
+                CloseOverlay();
+                if (existing == null) p.Actions.Add(new GameAction { Vk = vk }); else existing.Vk = vk;
+                ActionsChanged();
+            });
+        }
+
+        async void PickSpot(GameAction existing)
+        {
+            if (picking || playing) return;
+            List&lt;IntPtr&gt; games = Player.Windows();
+            if (games.Count == 0)
+            {
+                ShowOverlay(&quot;Open Roblox first&quot;, &quot;To choose where to click, join your game, then try again. You&#39;ll click the spot right on top of it.&quot;, null, &quot;OK&quot;);
+                return;
+            }
+            picking = true;
+            Preset p = Current;
+            try
+            {
+                IntPtr game = games[0];
+                Window.Hide();
+                if (Native.IsIconic(game)) Native.ShowWindow(game, Native.SW_RESTORE);
+                await Task.Run(() =&gt; Native.Focus(game));
+                await Task.Delay(250);
+                Native.RECT area;
+                if (!Native.GetClientArea(game, out area)) return;
+
+                SpotPicker picker = new SpotPicker(area, p.Actions);
+                picker.ShowDialog();
+                if (!picker.Picked) return;
+                GameAction a = existing;
+                if (a == null) { a = new GameAction { IsClick = true }; p.Actions.Add(a); }
+                a.X = picker.SpotX; a.Y = picker.SpotY; a.RightButton = picker.RightButton;
+                ActionsChanged();
+            }
+            finally
+            {
+                picking = false;
+                Window.Show();
+                Window.Activate();
+            }
+        }
+
+        // ---------- Overlay panel ----------
+
+        void ShowOverlay(string title, string text, string ok, string cancel)
+        {
+            overlayTitle.Text = title; overlayText.Text = text;
+            overlayOk.Content = ok; overlayOk.Visibility = ok == null ? Visibility.Collapsed : Visibility.Visible;
+            overlayCancel.Content = cancel;
+            overlay.Visibility = Visibility.Visible;
+            overlayCancel.Focus();
+        }
+
+        void Confirm(string title, string text, string ok, Action then) { ShowOverlay(title, text, ok, &quot;Cancel&quot;); onConfirmed = then; }
+
+        void CaptureKey(string title, string text, Action&lt;Key&gt; then) { ShowOverlay(title, text, null, &quot;Cancel&quot;); onKeyCaptured = then; }
+
+        void CloseOverlay()
+        {
+            bool wasCapturing = onKeyCaptured != null;
+            onKeyCaptured = null; onConfirmed = null;
+            overlay.Visibility = Visibility.Collapsed;
+            if (wasCapturing) RegisterHotkey();
+        }
+
+        void OnPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (overlay.Visibility != Visibility.Visible) return;
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+            if (key == Key.Escape) { CloseOverlay(); e.Handled = true; }
+            else if (onKeyCaptured != null)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat) onKeyCaptured(key);
+            }
         }
 
         // ---------- Hotkey ----------
 
-        static string HotkeyText(Keys k)
+        string HotkeyText()
         {
-            string s = &quot;&quot;;
-            if ((k &amp; Keys.Control) != 0) s += &quot;Ctrl+&quot;;
-            if ((k &amp; Keys.Shift) != 0) s += &quot;Shift+&quot;;
-            if ((k &amp; Keys.Alt) != 0) s += &quot;Alt+&quot;;
-            Keys code = k &amp; Keys.KeyCode;
-            string name = code.ToString();
-            if (code &gt;= Keys.D0 &amp;&amp; code &lt;= Keys.D9) name = ((int)(code - Keys.D0)).ToString();
-            return s + name;
+            return ((data.HotkeyMods &amp; 2) != 0 ? &quot;Ctrl+&quot; : &quot;&quot;) + ((data.HotkeyMods &amp; 4) != 0 ? &quot;Shift+&quot; : &quot;&quot;)
+                + ((data.HotkeyMods &amp; 1) != 0 ? &quot;Alt+&quot; : &quot;&quot;) + KeyNames.Of(data.HotkeyVk);
         }
 
-        bool RegisterCurrentHotkey()
+        bool RegisterHotkey()
         {
-            uint mods = 0x4000; // MOD_NOREPEAT
-            if ((hotkey &amp; Keys.Alt) != 0) mods |= 1;
-            if ((hotkey &amp; Keys.Control) != 0) mods |= 2;
-            if ((hotkey &amp; Keys.Shift) != 0) mods |= 4;
-            return Native.RegisterHotKey(Handle, HOTKEY_ID, mods, (uint)(hotkey &amp; Keys.KeyCode));
+            Native.UnregisterHotKey(handle, HOTKEY_ID);
+            bool ok = Native.RegisterHotKey(handle, HOTKEY_ID, 0x4000u | (uint)data.HotkeyMods, (uint)data.HotkeyVk);
+            hotkeyButton.Content = HotkeyText();
+            hotkeyWarning.Text = HotkeyText() + &quot; is being used by another program. Pick a different hotkey.&quot;;
+            hotkeyWarning.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
+            UpdateStatus();
+            return ok;
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        void CaptureHotkey()
         {
-            base.OnHandleCreated(e);
-            if (!RegisterCurrentHotkey())
-                MessageBox.Show(this, &quot;The hotkey &quot; + HotkeyText(hotkey) + &quot; is already used by another program.\nClick the hotkey button to pick a different one.&quot;,
-                    &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WM_HOTKEY &amp;&amp; m.WParam.ToInt32() == HOTKEY_ID) SetRunning(!running);
-            base.WndProc(ref m);
-        }
-
-        void BeginHotkeyCapture()
-        {
-            capturingHotkey = true;
-            Native.UnregisterHotKey(Handle, HOTKEY_ID);
-            hotkeyButton.Text = &quot;Press a key... (Esc)&quot;;
-        }
-
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-        {
-            if (!capturingHotkey) return base.ProcessCmdKey(ref msg, keyData);
-
-            Keys code = keyData &amp; Keys.KeyCode;
-            if (code == Keys.ControlKey || code == Keys.ShiftKey || code == Keys.Menu ||
-                code == Keys.LWin || code == Keys.RWin)
-                return true; // wait for a real key
-
-            Keys old = hotkey;
-            if (code != Keys.Escape) hotkey = keyData;
-            capturingHotkey = false;
-
-            if (!RegisterCurrentHotkey())
+            Native.UnregisterHotKey(handle, HOTKEY_ID); // so the current one can be pressed again
+            CaptureKey(&quot;Press your new hotkey&quot;, &quot;One key or a combo like Ctrl+Shift+K. It starts and stops AFKinator from anywhere. Esc to cancel.&quot;, key =&gt;
             {
-                MessageBox.Show(this, HotkeyText(hotkey) + &quot; is already used by another program (or Windows). Try a different key.&quot;,
-                    &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                hotkey = old;
-                RegisterCurrentHotkey();
-            }
-            SaveSettings();
-            UpdateUi();
-            ActiveControl = startButton;
-            return true;
+                if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftShift || key == Key.RightShift ||
+                    key == Key.LeftAlt || key == Key.RightAlt || key == Key.LWin || key == Key.RWin) return; // wait for the rest
+                int vk = KeyInterop.VirtualKeyFromKey(key);
+                if (vk == 0) return;
+                if (presets.Any(p =&gt; p.Actions.Any(a =&gt; a.IsKey &amp;&amp; a.Vk == vk)))
+                { overlayText.Text = &quot;One of your presets presses &quot; + KeyNames.Of(vk) + &quot;, so it can&#39;t be the hotkey too. Try another, or Esc to cancel.&quot;; return; }
+
+                int oldVk = data.HotkeyVk, oldMods = data.HotkeyMods;
+                ModifierKeys m = Keyboard.Modifiers;
+                data.HotkeyVk = vk;
+                data.HotkeyMods = ((m &amp; ModifierKeys.Alt) != 0 ? 1 : 0) | ((m &amp; ModifierKeys.Control) != 0 ? 2 : 0) | ((m &amp; ModifierKeys.Shift) != 0 ? 4 : 0);
+                if (!RegisterHotkey())
+                {
+                    overlayText.Text = HotkeyText() + &quot; is already used by another program. Try another, or Esc to cancel.&quot;;
+                    data.HotkeyVk = oldVk; data.HotkeyMods = oldMods;
+                    return;
+                }
+                CloseOverlay();
+                SaveSoon();
+            });
+        }
+
+        IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
+        {
+            if (msg == WM_HOTKEY &amp;&amp; w.ToInt32() == HOTKEY_ID &amp;&amp; !picking) { SetRunning(!running); handled = true; }
+            return IntPtr.Zero;
         }
 
         // ---------- Running ----------
 
         void SetRunning(bool on)
         {
-            if (on == running) return;
+            if (on == running || (on &amp;&amp; Current.Actions.Count == 0)) return;
             running = on;
+            waitNote = null;
             Native.KeepAwake(on);
-            if (on) nextNudge = DateTime.Now.AddSeconds(3); // first press shortly after starting
-            if (beepBox.Checked) ThreadPool.QueueUserWorkItem(delegate { Console.Beep(on ? 1200 : 500, on ? 150 : 250); });
-            UpdateUi();
+            if (on) nextRun = DateTime.Now.AddSeconds(3); else Player.Cancel = true;
+            if (data.Beep) Chime.Play(on);
+            UpdateStatus();
         }
 
-        void OnIntervalChanged()
+        void ClampNextRun()
         {
-            DateTime latest = DateTime.Now.AddMinutes((double)intervalBox.Value);
-            if (running &amp;&amp; nextNudge &gt; latest) nextNudge = latest;
+            DateTime latest = DateTime.Now.AddMinutes(Current.Minutes);
+            if (nextRun &gt; latest) nextRun = latest;
         }
 
-        Process[] RobloxProcesses()
+        async void OnTick()
         {
-            var list = new System.Collections.Generic.List&lt;Process&gt;();
-            foreach (Process p in Process.GetProcessesByName(&quot;RobloxPlayerBeta&quot;))
-                if (p.MainWindowHandle != IntPtr.Zero) list.Add(p);
-            return list.ToArray();
-        }
-
-        string waitingNote;
-
-        void OnTick()
-        {
-            waitingNote = null;
-            if (running &amp;&amp; DateTime.Now &gt;= nextNudge)
+            if (running &amp;&amp; !playing &amp;&amp; !picking &amp;&amp; DateTime.Now &gt;= nextRun)
             {
-                Process[] roblox = RobloxProcesses();
-                if (roblox.Length == 0)
+                // Wait for a pause in your typing or mouse use (up to a minute), so nothing gets mixed up.
+                if (Native.UserIdleMs() &lt; 1500 &amp;&amp; (DateTime.Now - nextRun).TotalSeconds &lt; 60) waitNote = &quot;Waiting for you to pause...&quot;;
+                else await PlayNow(false);
+            }
+            UpdateStatus();
+        }
+
+        async Task PlayNow(bool test)
+        {
+            if (playing || picking || Current.Actions.Count == 0) return;
+            string time = DateTime.Now.ToString(&quot;h:mm tt&quot;);
+            List&lt;IntPtr&gt; games = Player.Windows();
+            if (games.Count == 0)
+            {
+                lastResult = &quot;Roblox wasn&#39;t open at &quot; + time;
+                waitNote = test ? null : &quot;Waiting for Roblox to open...&quot;;
+                if (!test) nextRun = DateTime.Now.AddSeconds(15);
+                UpdateStatus();
+                return;
+            }
+
+            playing = true;
+            Player.Cancel = false;
+            waitNote = null;
+            UpdateStatus();
+            List&lt;GameAction&gt; actions = Current.Actions.Select(a =&gt; a.Copy()).ToList();
+            string problem = null;
+            bool missedGame = false;
+            try
+            {
+                foreach (IntPtr game in games)
                 {
-                    waitingNote = &quot;Roblox isn&#39;t open - waiting for it...&quot;;
-                    nextNudge = DateTime.Now.AddSeconds(15);
-                    lastLabel.Text = &quot;Roblox not found at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;) + &quot;. Will keep checking.&quot;;
-                }
-                else if (Native.UserIdleMs() &lt; 1500 &amp;&amp; (DateTime.Now - nextNudge).TotalSeconds &lt; 60)
-                {
-                    // You&#39;re typing/moving the mouse - wait for a pause so we don&#39;t steal keystrokes.
-                    waitingNote = &quot;Waiting for you to pause typing...&quot;;
-                }
-                else
-                {
-                    ushort scan = ((KeyChoice)keyBox.SelectedItem).Scan;
-                    int ok = 0;
-                    foreach (Process p in roblox)
-                        if (Native.Nudge(p.MainWindowHandle, scan)) ok++;
-                    lastLabel.Text = ok &gt; 0
-                        ? &quot;Last key press: &quot; + DateTime.Now.ToString(&quot;h:mm:ss tt&quot;) + (roblox.Length &gt; 1 ? &quot; (&quot; + ok + &quot; Roblox windows)&quot; : &quot;&quot;)
-                        : &quot;Couldn&#39;t switch to Roblox at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;) + &quot;. Will retry.&quot;;
-                    nextNudge = ok &gt; 0 ? DateTime.Now.AddMinutes((double)intervalBox.Value) : DateTime.Now.AddSeconds(30);
+                    int sent = 0;
+                    string p = await Task.Run(() =&gt; Player.Play(game, actions, out sent));
+                    if (sent == 0) missedGame = true;
+                    if (p != null) problem = p;
+                    if (Player.Cancel) break;
                 }
             }
-            UpdateUi();
+            finally { playing = false; }
+
+            lastResult = problem != null ? problem + &quot; (&quot; + time + &quot;)&quot;
+                : &quot;Last sent at &quot; + time + (games.Count &gt; 1 ? &quot; to &quot; + games.Count + &quot; Roblox windows&quot; : &quot;&quot;);
+            // If nothing reached a game, try again soon rather than risk the 20-minute kick.
+            if (!missedGame) nextRun = DateTime.Now.AddMinutes(Current.Minutes);
+            else if (!test) nextRun = DateTime.Now.AddSeconds(30);
+            UpdateStatus();
         }
 
-        void UpdateUi()
+        void UpdateStatus()
         {
-            string hk = HotkeyText(hotkey);
-            if (!capturingHotkey) hotkeyButton.Text = hk;
-            startButton.Text = &quot;Start (&quot; + hk + &quot;)&quot;;
-            stopButton.Text = &quot;Stop (&quot; + hk + &quot;)&quot;;
-            startButton.Enabled = !running;
-            stopButton.Enabled = running;
+            if (Current == null) return;
+            bool hasActions = Current.Actions.Count &gt; 0;
+            startButton.IsEnabled = running || hasActions;
+            startButton.Content = (running ? &quot;Stop&quot; : &quot;Start&quot;) + &quot;  (&quot; + HotkeyText() + &quot;)&quot;;
+            startButton.Tag = running ? &quot;stop&quot; : &quot;start&quot;;
+            testButton.IsEnabled = hasActions &amp;&amp; !playing;
+            statusDot.Fill = (Brush)Window.Resources[running ? &quot;Good&quot; : &quot;Muted&quot;];
+            detailText.Text = lastResult;
 
-            if (!running)
-            {
-                statusLabel.Text = &quot;Stopped&quot;;
-                statusLabel.ForeColor = Color.Firebrick;
-            }
+            if (playing) statusText.Text = &quot;Sending to Roblox...&quot;;
+            else if (!running) statusText.Text = hasActions ? &quot;Stopped&quot; : &quot;Add an action to get started&quot;;
+            else if (waitNote != null) statusText.Text = waitNote;
             else
             {
-                statusLabel.ForeColor = Color.ForestGreen;
-                if (waitingNote != null) statusLabel.Text = &quot;Running - &quot; + waitingNote;
-                else
-                {
-                    TimeSpan left = nextNudge - DateTime.Now;
-                    if (left &lt; TimeSpan.Zero) left = TimeSpan.Zero;
-                    statusLabel.Text = string.Format(&quot;Running - next key press in {0}:{1:00}&quot;, (int)left.TotalMinutes, left.Seconds);
-                }
+                TimeSpan left = nextRun - DateTime.Now;
+                if (left &lt; TimeSpan.Zero) left = TimeSpan.Zero;
+                statusText.Text = string.Format(&quot;Running - next in {0}:{1:00}&quot;, (int)left.TotalMinutes, left.Seconds);
             }
-        }
-
-        // ---------- Settings (saved in %APPDATA%\AFKinator\settings.ini) ----------
-
-        void LoadSettings()
-        {
-            settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), &quot;AFKinator&quot;, &quot;settings.ini&quot;);
-            try
-            {
-                if (!File.Exists(settingsPath)) return;
-                foreach (string line in File.ReadAllLines(settingsPath))
-                {
-                    int eq = line.IndexOf(&#39;=&#39;);
-                    if (eq &lt; 0) continue;
-                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                    int n;
-                    if (k == &quot;interval&quot; &amp;&amp; int.TryParse(v, out n) &amp;&amp; n &gt;= 1 &amp;&amp; n &lt;= 19) intervalBox.Value = n;
-                    else if (k == &quot;key&quot;) { for (int i = 0; i &lt; KeyChoices.Length; i++) if (KeyChoices[i].Name == v) keyBox.SelectedIndex = i; }
-                    else if (k == &quot;hotkey&quot; &amp;&amp; int.TryParse(v, out n) &amp;&amp; n != 0) hotkey = (Keys)n;
-                    else if (k == &quot;beep&quot;) beepBox.Checked = v != &quot;0&quot;;
-                }
-            }
-            catch { }
-            if (IsHandleCreated) { Native.UnregisterHotKey(Handle, HOTKEY_ID); RegisterCurrentHotkey(); }
-        }
-
-        void SaveSettings()
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
-                File.WriteAllLines(settingsPath, new string[] {
-                    &quot;interval=&quot; + intervalBox.Value,
-                    &quot;key=&quot; + ((KeyChoice)keyBox.SelectedItem).Name,
-                    &quot;hotkey=&quot; + (int)hotkey,
-                    &quot;beep=&quot; + (beepBox.Checked ? &quot;1&quot; : &quot;0&quot;),
-                });
-            }
-            catch { }
-        }
-
-        protected override void OnFormClosing(FormClosingEventArgs e)
-        {
-            Native.UnregisterHotKey(Handle, HOTKEY_ID);
-            Native.KeepAwake(false);
-            SaveSettings();
-            base.OnFormClosing(e);
         }
     }
 
     static class Program
     {
+        // Options: --data &lt;folder&gt;   keep presets in another folder (runs separately from the normal copy)
+        //          --target &lt;name&gt;   use a program other than Roblox, for testing
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            string folder = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), &quot;AFKinator&quot;);
+            string mutexName = &quot;AFKinator_SingleInstance&quot;;
+            for (int i = 0; i + 1 &lt; args.Length; i++)
+            {
+                if (args[i] == &quot;--data&quot;) { folder = IOPath.GetFullPath(args[i + 1]); mutexName += &quot;_&quot; + (uint)folder.ToLowerInvariant().GetHashCode(); }
+                if (args[i] == &quot;--target&quot;) Player.ProcessName = args[i + 1];
+            }
+
             bool isNew;
-            using (var mutex = new Mutex(true, &quot;AFKinator_SingleInstance&quot;, out isNew))
+            using (Mutex mutex = new Mutex(true, mutexName, out isNew))
             {
                 if (!isNew)
                 {
-                    MessageBox.Show(&quot;AFKinator is already running.&quot;, &quot;AFKinator&quot;, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(&quot;AFKinator is already running. Close that one first.&quot;, &quot;AFKinator&quot;, MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
-                try { Native.SetProcessDPIAware(); } catch { }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                new Application().Run(new MainController(new Store(folder)).Window);
             }
         }
     }
 }
+</code></pre>
+    <h2 class="file">MainWindow.xaml</h2>
+    <pre><code>&lt;Window xmlns=&quot;http://schemas.microsoft.com/winfx/2006/xaml/presentation&quot;
+        xmlns:x=&quot;http://schemas.microsoft.com/winfx/2006/xaml&quot;
+        Title=&quot;AFKinator&quot; Width=&quot;960&quot; Height=&quot;760&quot; MinWidth=&quot;780&quot; MinHeight=&quot;480&quot;
+        WindowStartupLocation=&quot;CenterScreen&quot; WindowStyle=&quot;None&quot; Background=&quot;#0B0E1C&quot;
+        FontFamily=&quot;Segoe UI&quot; FontSize=&quot;14&quot; Foreground=&quot;#EEF1FA&quot; UseLayoutRounding=&quot;True&quot;
+        TextOptions.TextFormattingMode=&quot;Display&quot;&gt;
+  &lt;WindowChrome.WindowChrome&gt;
+    &lt;WindowChrome CaptionHeight=&quot;36&quot; ResizeBorderThickness=&quot;6&quot; GlassFrameThickness=&quot;0,0,0,1&quot; CornerRadius=&quot;0&quot;/&gt;
+  &lt;/WindowChrome.WindowChrome&gt;
+
+  &lt;Window.Resources&gt;
+    &lt;BooleanToVisibilityConverter x:Key=&quot;Show&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Text&quot; Color=&quot;#EEF1FA&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Muted&quot; Color=&quot;#9AA5C4&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Danger&quot; Color=&quot;#FF8A9B&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Good&quot; Color=&quot;#3BE08F&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Card&quot; Color=&quot;#B8171D35&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Line&quot; Color=&quot;#2A3356&quot;/&gt;
+    &lt;SolidColorBrush x:Key=&quot;Field&quot; Color=&quot;#0F1428&quot;/&gt;
+    &lt;LinearGradientBrush x:Key=&quot;Accent&quot; StartPoint=&quot;0,0&quot; EndPoint=&quot;1,1&quot;&gt;
+      &lt;GradientStop Color=&quot;#1FA968&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#1783B5&quot; Offset=&quot;0.5&quot;/&gt;&lt;GradientStop Color=&quot;#5B5FEF&quot; Offset=&quot;1&quot;/&gt;
+    &lt;/LinearGradientBrush&gt;
+    &lt;LinearGradientBrush x:Key=&quot;StopFill&quot; StartPoint=&quot;0,0&quot; EndPoint=&quot;1,1&quot;&gt;
+      &lt;GradientStop Color=&quot;#D9365F&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#8B45D6&quot; Offset=&quot;1&quot;/&gt;
+    &lt;/LinearGradientBrush&gt;
+
+    &lt;Style x:Key=&quot;FocusRing&quot;&gt;
+      &lt;Setter Property=&quot;Control.Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate&gt;
+        &lt;Border BorderBrush=&quot;#8FE9FF&quot; BorderThickness=&quot;2&quot; CornerRadius=&quot;11&quot; Margin=&quot;-2&quot;/&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style TargetType=&quot;Button&quot;&gt;
+      &lt;Setter Property=&quot;Foreground&quot; Value=&quot;{StaticResource Text}&quot;/&gt;
+      &lt;Setter Property=&quot;Background&quot; Value=&quot;#222A4A&quot;/&gt;
+      &lt;Setter Property=&quot;BorderBrush&quot; Value=&quot;#36416B&quot;/&gt;
+      &lt;Setter Property=&quot;BorderThickness&quot; Value=&quot;1&quot;/&gt;
+      &lt;Setter Property=&quot;Padding&quot; Value=&quot;14,7&quot;/&gt;
+      &lt;Setter Property=&quot;Cursor&quot; Value=&quot;Hand&quot;/&gt;
+      &lt;Setter Property=&quot;FocusVisualStyle&quot; Value=&quot;{StaticResource FocusRing}&quot;/&gt;
+      &lt;Setter Property=&quot;WindowChrome.IsHitTestVisibleInChrome&quot; Value=&quot;True&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;Button&quot;&gt;
+        &lt;Border x:Name=&quot;B&quot; Background=&quot;{TemplateBinding Background}&quot; BorderBrush=&quot;{TemplateBinding BorderBrush}&quot;
+                BorderThickness=&quot;{TemplateBinding BorderThickness}&quot; CornerRadius=&quot;9&quot;&gt;
+          &lt;Grid&gt;
+            &lt;Border x:Name=&quot;Glow&quot; Background=&quot;White&quot; Opacity=&quot;0&quot; CornerRadius=&quot;8&quot;/&gt;
+            &lt;ContentPresenter Margin=&quot;{TemplateBinding Padding}&quot; HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+          &lt;/Grid&gt;
+        &lt;/Border&gt;
+        &lt;ControlTemplate.Triggers&gt;
+          &lt;Trigger Property=&quot;IsMouseOver&quot; Value=&quot;True&quot;&gt;&lt;Setter TargetName=&quot;Glow&quot; Property=&quot;Opacity&quot; Value=&quot;0.1&quot;/&gt;&lt;/Trigger&gt;
+          &lt;Trigger Property=&quot;IsPressed&quot; Value=&quot;True&quot;&gt;&lt;Setter TargetName=&quot;Glow&quot; Property=&quot;Opacity&quot; Value=&quot;0.2&quot;/&gt;&lt;/Trigger&gt;
+          &lt;Trigger Property=&quot;IsEnabled&quot; Value=&quot;False&quot;&gt;&lt;Setter TargetName=&quot;B&quot; Property=&quot;Opacity&quot; Value=&quot;0.4&quot;/&gt;&lt;/Trigger&gt;
+        &lt;/ControlTemplate.Triggers&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+    &lt;Style x:Key=&quot;Primary&quot; TargetType=&quot;Button&quot; BasedOn=&quot;{StaticResource {x:Type Button}}&quot;&gt;
+      &lt;Setter Property=&quot;Background&quot; Value=&quot;{StaticResource Accent}&quot;/&gt;
+      &lt;Setter Property=&quot;Foreground&quot; Value=&quot;White&quot;/&gt;
+      &lt;Setter Property=&quot;BorderThickness&quot; Value=&quot;0&quot;/&gt;
+      &lt;Setter Property=&quot;FontWeight&quot; Value=&quot;SemiBold&quot;/&gt;
+      &lt;Style.Triggers&gt;&lt;Trigger Property=&quot;Tag&quot; Value=&quot;stop&quot;&gt;&lt;Setter Property=&quot;Background&quot; Value=&quot;{StaticResource StopFill}&quot;/&gt;&lt;/Trigger&gt;&lt;/Style.Triggers&gt;
+    &lt;/Style&gt;
+    &lt;Style x:Key=&quot;Quiet&quot; TargetType=&quot;Button&quot; BasedOn=&quot;{StaticResource {x:Type Button}}&quot;&gt;
+      &lt;Setter Property=&quot;Background&quot; Value=&quot;Transparent&quot;/&gt;
+      &lt;Setter Property=&quot;BorderThickness&quot; Value=&quot;0&quot;/&gt;
+      &lt;Setter Property=&quot;Padding&quot; Value=&quot;0&quot;/&gt;
+      &lt;Setter Property=&quot;Width&quot; Value=&quot;32&quot;/&gt;&lt;Setter Property=&quot;Height&quot; Value=&quot;32&quot;/&gt;
+      &lt;Setter Property=&quot;FontFamily&quot; Value=&quot;Segoe MDL2 Assets&quot;/&gt;
+      &lt;Setter Property=&quot;FontSize&quot; Value=&quot;12&quot;/&gt;
+    &lt;/Style&gt;
+
+    &lt;Style x:Key=&quot;BaseField&quot; TargetType=&quot;TextBox&quot;&gt;
+      &lt;Setter Property=&quot;Foreground&quot; Value=&quot;{StaticResource Text}&quot;/&gt;
+      &lt;Setter Property=&quot;CaretBrush&quot; Value=&quot;White&quot;/&gt;
+      &lt;Setter Property=&quot;SelectionBrush&quot; Value=&quot;#5B8CFF&quot;/&gt;
+      &lt;Setter Property=&quot;Background&quot; Value=&quot;{StaticResource Field}&quot;/&gt;
+      &lt;Setter Property=&quot;BorderBrush&quot; Value=&quot;#36416B&quot;/&gt;
+      &lt;Setter Property=&quot;Padding&quot; Value=&quot;9,7&quot;/&gt;
+      &lt;Setter Property=&quot;WindowChrome.IsHitTestVisibleInChrome&quot; Value=&quot;True&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;TextBox&quot;&gt;
+        &lt;Border x:Name=&quot;B&quot; Background=&quot;{TemplateBinding Background}&quot; BorderBrush=&quot;{TemplateBinding BorderBrush}&quot; BorderThickness=&quot;1&quot; CornerRadius=&quot;9&quot;&gt;
+          &lt;ScrollViewer x:Name=&quot;PART_ContentHost&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+        &lt;/Border&gt;
+        &lt;ControlTemplate.Triggers&gt;
+          &lt;Trigger Property=&quot;IsMouseOver&quot; Value=&quot;True&quot;&gt;&lt;Setter TargetName=&quot;B&quot; Property=&quot;BorderBrush&quot; Value=&quot;#5A69A8&quot;/&gt;&lt;/Trigger&gt;
+          &lt;Trigger Property=&quot;IsKeyboardFocused&quot; Value=&quot;True&quot;&gt;&lt;Setter TargetName=&quot;B&quot; Property=&quot;BorderBrush&quot; Value=&quot;#35C3D6&quot;/&gt;&lt;/Trigger&gt;
+        &lt;/ControlTemplate.Triggers&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style TargetType=&quot;ScrollBar&quot;&gt;
+      &lt;Setter Property=&quot;Width&quot; Value=&quot;8&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;ScrollBar&quot;&gt;
+        &lt;Track x:Name=&quot;PART_Track&quot; IsDirectionReversed=&quot;True&quot;&gt;
+          &lt;Track.Thumb&gt;&lt;Thumb&gt;&lt;Thumb.Template&gt;&lt;ControlTemplate TargetType=&quot;Thumb&quot;&gt;&lt;Border Background=&quot;#3A4675&quot; CornerRadius=&quot;4&quot;/&gt;&lt;/ControlTemplate&gt;&lt;/Thumb.Template&gt;&lt;/Thumb&gt;&lt;/Track.Thumb&gt;
+        &lt;/Track&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style TargetType=&quot;Slider&quot;&gt;
+      &lt;Setter Property=&quot;FocusVisualStyle&quot; Value=&quot;{StaticResource FocusRing}&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;Slider&quot;&gt;
+        &lt;Grid Height=&quot;26&quot; Background=&quot;Transparent&quot;&gt;
+          &lt;Border Height=&quot;6&quot; CornerRadius=&quot;3&quot; Background=&quot;#28315A&quot;/&gt;
+          &lt;Track x:Name=&quot;PART_Track&quot;&gt;
+            &lt;Track.DecreaseRepeatButton&gt;&lt;RepeatButton Command=&quot;Slider.DecreaseLarge&quot; Focusable=&quot;False&quot;&gt;&lt;RepeatButton.Template&gt;&lt;ControlTemplate TargetType=&quot;RepeatButton&quot;&gt;
+              &lt;Grid Background=&quot;Transparent&quot;&gt;&lt;Border Height=&quot;6&quot; CornerRadius=&quot;3&quot; Background=&quot;{StaticResource Accent}&quot; Margin=&quot;0,0,-8,0&quot;/&gt;&lt;/Grid&gt;
+            &lt;/ControlTemplate&gt;&lt;/RepeatButton.Template&gt;&lt;/RepeatButton&gt;&lt;/Track.DecreaseRepeatButton&gt;
+            &lt;Track.IncreaseRepeatButton&gt;&lt;RepeatButton Command=&quot;Slider.IncreaseLarge&quot; Focusable=&quot;False&quot;&gt;&lt;RepeatButton.Template&gt;&lt;ControlTemplate TargetType=&quot;RepeatButton&quot;&gt;
+              &lt;Grid Background=&quot;Transparent&quot;/&gt;
+            &lt;/ControlTemplate&gt;&lt;/RepeatButton.Template&gt;&lt;/RepeatButton&gt;&lt;/Track.IncreaseRepeatButton&gt;
+            &lt;Track.Thumb&gt;&lt;Thumb Cursor=&quot;Hand&quot;&gt;&lt;Thumb.Template&gt;&lt;ControlTemplate TargetType=&quot;Thumb&quot;&gt;
+              &lt;Ellipse Width=&quot;20&quot; Height=&quot;20&quot; Fill=&quot;White&quot; Stroke=&quot;#35A7D6&quot; StrokeThickness=&quot;4&quot;/&gt;
+            &lt;/ControlTemplate&gt;&lt;/Thumb.Template&gt;&lt;/Thumb&gt;&lt;/Track.Thumb&gt;
+          &lt;/Track&gt;
+        &lt;/Grid&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style TargetType=&quot;CheckBox&quot;&gt;
+      &lt;Setter Property=&quot;Cursor&quot; Value=&quot;Hand&quot;/&gt;
+      &lt;Setter Property=&quot;FocusVisualStyle&quot; Value=&quot;{StaticResource FocusRing}&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;CheckBox&quot;&gt;
+        &lt;Border x:Name=&quot;T&quot; Width=&quot;44&quot; Height=&quot;24&quot; CornerRadius=&quot;12&quot; Background=&quot;#323C66&quot;&gt;
+          &lt;Ellipse x:Name=&quot;K&quot; Width=&quot;18&quot; Height=&quot;18&quot; Fill=&quot;White&quot; HorizontalAlignment=&quot;Left&quot; Margin=&quot;3,0&quot;/&gt;
+        &lt;/Border&gt;
+        &lt;ControlTemplate.Triggers&gt;
+          &lt;Trigger Property=&quot;IsChecked&quot; Value=&quot;True&quot;&gt;
+            &lt;Setter TargetName=&quot;T&quot; Property=&quot;Background&quot; Value=&quot;{StaticResource Accent}&quot;/&gt;
+            &lt;Setter TargetName=&quot;K&quot; Property=&quot;HorizontalAlignment&quot; Value=&quot;Right&quot;/&gt;
+          &lt;/Trigger&gt;
+        &lt;/ControlTemplate.Triggers&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style x:Key=&quot;PresetItem&quot; TargetType=&quot;ListBoxItem&quot;&gt;
+      &lt;Setter Property=&quot;FocusVisualStyle&quot; Value=&quot;{StaticResource FocusRing}&quot;/&gt;
+      &lt;Setter Property=&quot;Margin&quot; Value=&quot;2,2,6,4&quot;/&gt;
+      &lt;Setter Property=&quot;Cursor&quot; Value=&quot;Hand&quot;/&gt;
+      &lt;Setter Property=&quot;AutomationProperties.Name&quot; Value=&quot;{Binding Name}&quot;/&gt;
+      &lt;Setter Property=&quot;Template&quot;&gt;&lt;Setter.Value&gt;&lt;ControlTemplate TargetType=&quot;ListBoxItem&quot;&gt;
+        &lt;Border x:Name=&quot;B&quot; CornerRadius=&quot;11&quot; Padding=&quot;8&quot; Background=&quot;Transparent&quot; BorderThickness=&quot;1&quot; BorderBrush=&quot;Transparent&quot;&gt;&lt;ContentPresenter/&gt;&lt;/Border&gt;
+        &lt;ControlTemplate.Triggers&gt;
+          &lt;Trigger Property=&quot;IsMouseOver&quot; Value=&quot;True&quot;&gt;&lt;Setter TargetName=&quot;B&quot; Property=&quot;Background&quot; Value=&quot;#1C2444&quot;/&gt;&lt;/Trigger&gt;
+          &lt;Trigger Property=&quot;IsSelected&quot; Value=&quot;True&quot;&gt;
+            &lt;Setter TargetName=&quot;B&quot; Property=&quot;Background&quot;&gt;&lt;Setter.Value&gt;
+              &lt;LinearGradientBrush StartPoint=&quot;0,0&quot; EndPoint=&quot;1,1&quot;&gt;&lt;GradientStop Color=&quot;#4D1FA968&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#595B5FEF&quot; Offset=&quot;1&quot;/&gt;&lt;/LinearGradientBrush&gt;
+            &lt;/Setter.Value&gt;&lt;/Setter&gt;
+            &lt;Setter TargetName=&quot;B&quot; Property=&quot;BorderBrush&quot; Value=&quot;#3E7FA8&quot;/&gt;
+          &lt;/Trigger&gt;
+        &lt;/ControlTemplate.Triggers&gt;
+      &lt;/ControlTemplate&gt;&lt;/Setter.Value&gt;&lt;/Setter&gt;
+    &lt;/Style&gt;
+
+    &lt;Style x:Key=&quot;CardBox&quot; TargetType=&quot;Border&quot;&gt;
+      &lt;Setter Property=&quot;Background&quot; Value=&quot;{StaticResource Card}&quot;/&gt;
+      &lt;Setter Property=&quot;BorderBrush&quot; Value=&quot;{StaticResource Line}&quot;/&gt;
+      &lt;Setter Property=&quot;BorderThickness&quot; Value=&quot;1&quot;/&gt;
+      &lt;Setter Property=&quot;CornerRadius&quot; Value=&quot;14&quot;/&gt;
+      &lt;Setter Property=&quot;Padding&quot; Value=&quot;18,14,18,16&quot;/&gt;
+      &lt;Setter Property=&quot;Margin&quot; Value=&quot;0,0,0,14&quot;/&gt;
+    &lt;/Style&gt;
+    &lt;Style x:Key=&quot;Heading&quot; TargetType=&quot;TextBlock&quot;&gt;
+      &lt;Setter Property=&quot;FontSize&quot; Value=&quot;15&quot;/&gt;&lt;Setter Property=&quot;FontWeight&quot; Value=&quot;SemiBold&quot;/&gt;
+      &lt;Setter Property=&quot;VerticalAlignment&quot; Value=&quot;Center&quot;/&gt;
+    &lt;/Style&gt;
+  &lt;/Window.Resources&gt;
+
+  &lt;Grid x:Name=&quot;Root&quot;&gt;
+    &lt;Grid.Background&gt;
+      &lt;LinearGradientBrush StartPoint=&quot;0,0&quot; EndPoint=&quot;1,1&quot;&gt;
+        &lt;GradientStop Color=&quot;#0B1722&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#0D1024&quot; Offset=&quot;0.5&quot;/&gt;&lt;GradientStop Color=&quot;#1A1038&quot; Offset=&quot;1&quot;/&gt;
+      &lt;/LinearGradientBrush&gt;
+    &lt;/Grid.Background&gt;
+    &lt;Grid.ColumnDefinitions&gt;&lt;ColumnDefinition Width=&quot;256&quot;/&gt;&lt;ColumnDefinition/&gt;&lt;/Grid.ColumnDefinitions&gt;
+
+    &lt;!-- Soft color glows --&gt;
+    &lt;Rectangle Grid.ColumnSpan=&quot;2&quot; IsHitTestVisible=&quot;False&quot;&gt;&lt;Rectangle.Fill&gt;
+      &lt;RadialGradientBrush Center=&quot;0.05,0&quot; GradientOrigin=&quot;0.05,0&quot; RadiusX=&quot;0.5&quot; RadiusY=&quot;0.6&quot;&gt;&lt;GradientStop Color=&quot;#3828C878&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#0028C878&quot; Offset=&quot;1&quot;/&gt;&lt;/RadialGradientBrush&gt;
+    &lt;/Rectangle.Fill&gt;&lt;/Rectangle&gt;
+    &lt;Rectangle Grid.ColumnSpan=&quot;2&quot; IsHitTestVisible=&quot;False&quot;&gt;&lt;Rectangle.Fill&gt;
+      &lt;RadialGradientBrush Center=&quot;1,1&quot; GradientOrigin=&quot;1,1&quot; RadiusX=&quot;0.6&quot; RadiusY=&quot;0.7&quot;&gt;&lt;GradientStop Color=&quot;#4A7A4DFF&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#007A4DFF&quot; Offset=&quot;1&quot;/&gt;&lt;/RadialGradientBrush&gt;
+    &lt;/Rectangle.Fill&gt;&lt;/Rectangle&gt;
+
+    &lt;!-- Sidebar --&gt;
+    &lt;DockPanel Margin=&quot;14,16,8,16&quot;&gt;
+      &lt;StackPanel DockPanel.Dock=&quot;Top&quot; Orientation=&quot;Horizontal&quot; Margin=&quot;4,0,0,20&quot;&gt;
+        &lt;Border Width=&quot;38&quot; Height=&quot;38&quot; CornerRadius=&quot;10&quot; Background=&quot;{StaticResource Accent}&quot;&gt;
+          &lt;TextBlock Text=&quot;AFK&quot; FontWeight=&quot;Bold&quot; FontSize=&quot;14&quot; Foreground=&quot;White&quot; HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+        &lt;/Border&gt;
+        &lt;TextBlock Text=&quot;AFKinator&quot; FontSize=&quot;20&quot; FontWeight=&quot;Bold&quot; Margin=&quot;11,0,0,0&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+      &lt;/StackPanel&gt;
+      &lt;TextBlock DockPanel.Dock=&quot;Top&quot; Text=&quot;Presets&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;6,0,0,6&quot;/&gt;
+      &lt;Button x:Name=&quot;NewButton&quot; DockPanel.Dock=&quot;Bottom&quot; Content=&quot;New preset&quot; Margin=&quot;2,10,6,0&quot; Padding=&quot;14,10&quot;/&gt;
+      &lt;ListBox x:Name=&quot;PresetList&quot; Background=&quot;Transparent&quot; BorderThickness=&quot;0&quot; Padding=&quot;0&quot; Foreground=&quot;{StaticResource Text}&quot;
+               ItemContainerStyle=&quot;{StaticResource PresetItem}&quot; ScrollViewer.HorizontalScrollBarVisibility=&quot;Disabled&quot;
+               ScrollViewer.CanContentScroll=&quot;False&quot; AutomationProperties.Name=&quot;Presets&quot;&gt;
+        &lt;ListBox.ItemTemplate&gt;&lt;DataTemplate&gt;
+          &lt;DockPanel&gt;
+            &lt;Grid Width=&quot;44&quot; Height=&quot;44&quot; Margin=&quot;0,0,10,0&quot;&gt;
+              &lt;Border CornerRadius=&quot;9&quot; Background=&quot;#2B3763&quot;&gt;&lt;TextBlock Text=&quot;{Binding Initial}&quot; FontSize=&quot;18&quot; FontWeight=&quot;SemiBold&quot; HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot;/&gt;&lt;/Border&gt;
+              &lt;Border CornerRadius=&quot;9&quot;&gt;&lt;Border.Background&gt;&lt;ImageBrush ImageSource=&quot;{Binding Icon}&quot; Stretch=&quot;UniformToFill&quot;/&gt;&lt;/Border.Background&gt;&lt;/Border&gt;
+            &lt;/Grid&gt;
+            &lt;StackPanel VerticalAlignment=&quot;Center&quot;&gt;
+              &lt;TextBlock Text=&quot;{Binding Name}&quot; FontWeight=&quot;SemiBold&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+              &lt;TextBlock Text=&quot;{Binding Subtitle}&quot; Foreground=&quot;{StaticResource Muted}&quot; FontSize=&quot;12&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+            &lt;/StackPanel&gt;
+          &lt;/DockPanel&gt;
+        &lt;/DataTemplate&gt;&lt;/ListBox.ItemTemplate&gt;
+      &lt;/ListBox&gt;
+    &lt;/DockPanel&gt;
+
+    &lt;!-- Selected preset --&gt;
+    &lt;Grid Grid.Column=&quot;1&quot;&gt;
+      &lt;Grid.RowDefinitions&gt;&lt;RowDefinition Height=&quot;Auto&quot;/&gt;&lt;RowDefinition/&gt;&lt;RowDefinition Height=&quot;Auto&quot;/&gt;&lt;/Grid.RowDefinitions&gt;
+
+      &lt;Grid x:Name=&quot;Hero&quot; Height=&quot;190&quot;&gt;
+        &lt;Border&gt;&lt;Border.Background&gt;&lt;LinearGradientBrush StartPoint=&quot;0,0&quot; EndPoint=&quot;1,1&quot;&gt;
+          &lt;GradientStop Color=&quot;#14714F&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#155F8E&quot; Offset=&quot;0.45&quot;/&gt;&lt;GradientStop Color=&quot;#5140B8&quot; Offset=&quot;1&quot;/&gt;
+        &lt;/LinearGradientBrush&gt;&lt;/Border.Background&gt;&lt;/Border&gt;
+        &lt;Border&gt;&lt;Border.Background&gt;&lt;ImageBrush ImageSource=&quot;{Binding Cover}&quot; Stretch=&quot;UniformToFill&quot;/&gt;&lt;/Border.Background&gt;&lt;/Border&gt;
+        &lt;Border&gt;&lt;Border.Background&gt;&lt;LinearGradientBrush StartPoint=&quot;0,0&quot; EndPoint=&quot;0,1&quot;&gt;
+          &lt;GradientStop Color=&quot;#660D1024&quot; Offset=&quot;0&quot;/&gt;&lt;GradientStop Color=&quot;#330D1024&quot; Offset=&quot;0.3&quot;/&gt;&lt;GradientStop Color=&quot;#F20D1024&quot; Offset=&quot;1&quot;/&gt;
+        &lt;/LinearGradientBrush&gt;&lt;/Border.Background&gt;&lt;/Border&gt;
+        &lt;DockPanel VerticalAlignment=&quot;Bottom&quot; Margin=&quot;14,0,22,12&quot;&gt;
+          &lt;StackPanel DockPanel.Dock=&quot;Right&quot; Orientation=&quot;Horizontal&quot; VerticalAlignment=&quot;Bottom&quot; Margin=&quot;12,0,0,4&quot;&gt;
+            &lt;Button x:Name=&quot;DuplicateButton&quot; Content=&quot;Duplicate&quot; Background=&quot;#CC222A4A&quot;/&gt;
+            &lt;Button x:Name=&quot;DeleteButton&quot; Content=&quot;Delete&quot; Background=&quot;#CC222A4A&quot; Margin=&quot;8,0,0,0&quot;/&gt;
+          &lt;/StackPanel&gt;
+          &lt;StackPanel&gt;
+            &lt;TextBox x:Name=&quot;NameBox&quot; Style=&quot;{StaticResource BaseField}&quot; Background=&quot;Transparent&quot; BorderBrush=&quot;Transparent&quot; FontSize=&quot;26&quot; FontWeight=&quot;Bold&quot;
+                     Padding=&quot;7,1&quot; MaxLength=&quot;80&quot; ToolTip=&quot;Click to rename&quot; AutomationProperties.Name=&quot;Preset name&quot;/&gt;
+            &lt;TextBlock Text=&quot;{Binding Subtitle}&quot; Foreground=&quot;#D3DAEF&quot; Margin=&quot;10,1,0,4&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+          &lt;/StackPanel&gt;
+        &lt;/DockPanel&gt;
+      &lt;/Grid&gt;
+
+      &lt;ScrollViewer Grid.Row=&quot;1&quot; VerticalScrollBarVisibility=&quot;Auto&quot; Focusable=&quot;False&quot;&gt;
+        &lt;StackPanel Margin=&quot;22,8,22,4&quot;&gt;
+          &lt;Border Style=&quot;{StaticResource CardBox}&quot;&gt;&lt;StackPanel&gt;
+            &lt;TextBlock Text=&quot;Roblox game&quot; Style=&quot;{StaticResource Heading}&quot; Margin=&quot;0,0,0,10&quot;/&gt;
+            &lt;DockPanel&gt;
+              &lt;Button x:Name=&quot;FetchButton&quot; DockPanel.Dock=&quot;Right&quot; Content=&quot;Look up&quot; Margin=&quot;10,0,0,0&quot;/&gt;
+              &lt;Grid&gt;
+                &lt;TextBox x:Name=&quot;LinkBox&quot; Style=&quot;{StaticResource BaseField}&quot; AutomationProperties.Name=&quot;Roblox game link&quot;/&gt;
+                &lt;TextBlock Text=&quot;Paste a link, like roblox.com/games/...&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;12,0&quot; VerticalAlignment=&quot;Center&quot; IsHitTestVisible=&quot;False&quot;&gt;
+                  &lt;TextBlock.Style&gt;&lt;Style TargetType=&quot;TextBlock&quot;&gt;&lt;Setter Property=&quot;Visibility&quot; Value=&quot;Collapsed&quot;/&gt;&lt;Style.Triggers&gt;
+                    &lt;DataTrigger Binding=&quot;{Binding Text, ElementName=LinkBox}&quot; Value=&quot;&quot;&gt;&lt;Setter Property=&quot;Visibility&quot; Value=&quot;Visible&quot;/&gt;&lt;/DataTrigger&gt;
+                  &lt;/Style.Triggers&gt;&lt;/Style&gt;&lt;/TextBlock.Style&gt;
+                &lt;/TextBlock&gt;
+              &lt;/Grid&gt;
+            &lt;/DockPanel&gt;
+            &lt;TextBlock x:Name=&quot;LinkStatus&quot; Foreground=&quot;{StaticResource Muted}&quot; FontSize=&quot;13&quot; Margin=&quot;2,8,0,0&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+          &lt;/StackPanel&gt;&lt;/Border&gt;
+
+          &lt;Border Style=&quot;{StaticResource CardBox}&quot;&gt;&lt;StackPanel&gt;
+            &lt;DockPanel Margin=&quot;0,0,0,8&quot;&gt;
+              &lt;Button x:Name=&quot;AddClickButton&quot; DockPanel.Dock=&quot;Right&quot; Content=&quot;Add click&quot; Margin=&quot;8,0,0,0&quot;/&gt;
+              &lt;Button x:Name=&quot;AddKeyButton&quot; DockPanel.Dock=&quot;Right&quot; Content=&quot;Add key&quot;/&gt;
+              &lt;TextBlock Text=&quot;Actions, in order&quot; Style=&quot;{StaticResource Heading}&quot;/&gt;
+            &lt;/DockPanel&gt;
+            &lt;TextBlock x:Name=&quot;NoActions&quot; Text=&quot;No actions yet. Add a key to press or a spot to click.&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;0,6,0,2&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+            &lt;ItemsControl x:Name=&quot;ActionList&quot; Focusable=&quot;False&quot;&gt;
+              &lt;ItemsControl.ItemTemplate&gt;&lt;DataTemplate&gt;
+                &lt;Border Background=&quot;{StaticResource Field}&quot; CornerRadius=&quot;10&quot; Padding=&quot;10,8&quot; Margin=&quot;0,6,0,0&quot;&gt;
+                  &lt;DockPanel&gt;
+                    &lt;Border Width=&quot;26&quot; Height=&quot;26&quot; CornerRadius=&quot;13&quot; Background=&quot;{StaticResource Accent}&quot; Margin=&quot;0,0,12,0&quot;&gt;
+                      &lt;TextBlock Text=&quot;{Binding Number}&quot; FontSize=&quot;12&quot; FontWeight=&quot;Bold&quot; Foreground=&quot;White&quot; HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+                    &lt;/Border&gt;
+                    &lt;StackPanel DockPanel.Dock=&quot;Right&quot; Orientation=&quot;Horizontal&quot; VerticalAlignment=&quot;Center&quot;&gt;
+                      &lt;Button Tag=&quot;key&quot; Content=&quot;Change key&quot; Visibility=&quot;{Binding IsKey, Converter={StaticResource Show}}&quot;/&gt;
+                      &lt;Button Tag=&quot;button&quot; Content=&quot;{Binding ButtonText}&quot; MinWidth=&quot;64&quot; ToolTip=&quot;Switch between left and right click&quot; Visibility=&quot;{Binding IsClick, Converter={StaticResource Show}}&quot;/&gt;
+                      &lt;Button Tag=&quot;spot&quot; Content=&quot;Move spot&quot; Margin=&quot;8,0,0,0&quot; Visibility=&quot;{Binding IsClick, Converter={StaticResource Show}}&quot;/&gt;
+                      &lt;Button Tag=&quot;up&quot; Content=&quot;&amp;#xE70E;&quot; Style=&quot;{StaticResource Quiet}&quot; Margin=&quot;6,0,0,0&quot; ToolTip=&quot;Move up&quot; AutomationProperties.Name=&quot;Move up&quot; IsEnabled=&quot;{Binding CanMoveUp}&quot;/&gt;
+                      &lt;Button Tag=&quot;remove&quot; Content=&quot;&amp;#xE711;&quot; Style=&quot;{StaticResource Quiet}&quot; ToolTip=&quot;Remove&quot; AutomationProperties.Name=&quot;Remove&quot;/&gt;
+                    &lt;/StackPanel&gt;
+                    &lt;StackPanel VerticalAlignment=&quot;Center&quot;&gt;
+                      &lt;TextBlock Text=&quot;{Binding Title}&quot; FontWeight=&quot;SemiBold&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+                      &lt;TextBlock Text=&quot;{Binding Detail}&quot; FontSize=&quot;12&quot; Foreground=&quot;{StaticResource Muted}&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+                    &lt;/StackPanel&gt;
+                  &lt;/DockPanel&gt;
+                &lt;/Border&gt;
+              &lt;/DataTemplate&gt;&lt;/ItemsControl.ItemTemplate&gt;
+            &lt;/ItemsControl&gt;
+          &lt;/StackPanel&gt;&lt;/Border&gt;
+
+          &lt;Border Style=&quot;{StaticResource CardBox}&quot;&gt;&lt;StackPanel&gt;
+            &lt;DockPanel&gt;
+              &lt;TextBlock x:Name=&quot;IntervalText&quot; DockPanel.Dock=&quot;Right&quot; FontWeight=&quot;SemiBold&quot; Foreground=&quot;#7FE3D0&quot;/&gt;
+              &lt;TextBlock Text=&quot;Repeat every&quot; Style=&quot;{StaticResource Heading}&quot;/&gt;
+            &lt;/DockPanel&gt;
+            &lt;Slider x:Name=&quot;IntervalSlider&quot; Minimum=&quot;1&quot; Maximum=&quot;19&quot; Value=&quot;10&quot; TickFrequency=&quot;1&quot; IsSnapToTickEnabled=&quot;True&quot; SmallChange=&quot;1&quot; LargeChange=&quot;1&quot; Margin=&quot;0,8,0,0&quot; AutomationProperties.Name=&quot;Minutes between runs&quot;/&gt;
+          &lt;/StackPanel&gt;&lt;/Border&gt;
+
+          &lt;Border Style=&quot;{StaticResource CardBox}&quot;&gt;&lt;StackPanel&gt;
+            &lt;TextBlock Text=&quot;For all presets&quot; Style=&quot;{StaticResource Heading}&quot; Margin=&quot;0,0,0,10&quot;/&gt;
+            &lt;DockPanel&gt;
+              &lt;Button x:Name=&quot;HotkeyButton&quot; DockPanel.Dock=&quot;Right&quot; MinWidth=&quot;110&quot; ToolTip=&quot;Click to change&quot;/&gt;
+              &lt;TextBlock Text=&quot;Start/stop hotkey&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+            &lt;/DockPanel&gt;
+            &lt;TextBlock x:Name=&quot;HotkeyWarning&quot; Foreground=&quot;{StaticResource Danger}&quot; FontSize=&quot;13&quot; TextWrapping=&quot;Wrap&quot; Margin=&quot;0,6,0,0&quot; Visibility=&quot;Collapsed&quot;/&gt;
+            &lt;DockPanel Margin=&quot;0,12,0,0&quot;&gt;
+              &lt;CheckBox x:Name=&quot;BeepBox&quot; DockPanel.Dock=&quot;Right&quot; AutomationProperties.Name=&quot;Soft chime when starting and stopping&quot;/&gt;
+              &lt;TextBlock Text=&quot;Soft chime when starting and stopping&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+            &lt;/DockPanel&gt;
+          &lt;/StackPanel&gt;&lt;/Border&gt;
+        &lt;/StackPanel&gt;
+      &lt;/ScrollViewer&gt;
+
+      &lt;Border Grid.Row=&quot;2&quot; Background=&quot;#D90D1124&quot; BorderBrush=&quot;{StaticResource Line}&quot; BorderThickness=&quot;0,1,0,0&quot; Padding=&quot;22,14&quot;&gt;
+        &lt;DockPanel&gt;
+          &lt;Button x:Name=&quot;StartButton&quot; DockPanel.Dock=&quot;Right&quot; Style=&quot;{StaticResource Primary}&quot; MinWidth=&quot;170&quot; Padding=&quot;22,11&quot; FontSize=&quot;15&quot;/&gt;
+          &lt;Button x:Name=&quot;TestButton&quot; DockPanel.Dock=&quot;Right&quot; Content=&quot;Test once&quot; Margin=&quot;12,0,10,0&quot; Padding=&quot;16,11&quot; ToolTip=&quot;Play the actions in Roblox right now&quot;/&gt;
+          &lt;Ellipse x:Name=&quot;StatusDot&quot; Width=&quot;10&quot; Height=&quot;10&quot; Margin=&quot;0,0,12,0&quot;/&gt;
+          &lt;StackPanel VerticalAlignment=&quot;Center&quot;&gt;
+            &lt;TextBlock x:Name=&quot;StatusText&quot; FontWeight=&quot;SemiBold&quot; FontSize=&quot;15&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+            &lt;TextBlock x:Name=&quot;DetailText&quot; Foreground=&quot;{StaticResource Muted}&quot; FontSize=&quot;12&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+          &lt;/StackPanel&gt;
+        &lt;/DockPanel&gt;
+      &lt;/Border&gt;
+    &lt;/Grid&gt;
+
+    &lt;!-- Key capture / confirmation --&gt;
+    &lt;Grid x:Name=&quot;Overlay&quot; Grid.ColumnSpan=&quot;2&quot; Background=&quot;#CC080A16&quot; Visibility=&quot;Collapsed&quot;&gt;
+      &lt;Border HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot; Width=&quot;400&quot; CornerRadius=&quot;18&quot; Padding=&quot;1.5&quot; Background=&quot;{StaticResource Accent}&quot;&gt;
+        &lt;Border Background=&quot;#141A32&quot; CornerRadius=&quot;17&quot; Padding=&quot;28,26&quot;&gt;
+          &lt;StackPanel&gt;
+            &lt;TextBlock x:Name=&quot;OverlayTitle&quot; FontSize=&quot;20&quot; FontWeight=&quot;Bold&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+            &lt;TextBlock x:Name=&quot;OverlayText&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;0,8,0,20&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+            &lt;StackPanel Orientation=&quot;Horizontal&quot; HorizontalAlignment=&quot;Right&quot;&gt;
+              &lt;Button x:Name=&quot;OverlayCancel&quot; MinWidth=&quot;90&quot;/&gt;
+              &lt;Button x:Name=&quot;OverlayOk&quot; Style=&quot;{StaticResource Primary}&quot; Tag=&quot;stop&quot; MinWidth=&quot;90&quot; Margin=&quot;10,0,0,0&quot;/&gt;
+            &lt;/StackPanel&gt;
+          &lt;/StackPanel&gt;
+        &lt;/Border&gt;
+      &lt;/Border&gt;
+    &lt;/Grid&gt;
+
+    &lt;!-- Window buttons --&gt;
+    &lt;StackPanel Grid.Column=&quot;1&quot; Orientation=&quot;Horizontal&quot; HorizontalAlignment=&quot;Right&quot; VerticalAlignment=&quot;Top&quot; Margin=&quot;0,6,8,0&quot;&gt;
+      &lt;Button x:Name=&quot;MinimizeButton&quot; Style=&quot;{StaticResource Quiet}&quot; Content=&quot;&amp;#xE921;&quot; FontSize=&quot;10&quot; AutomationProperties.Name=&quot;Minimize&quot;/&gt;
+      &lt;Button x:Name=&quot;CloseButton&quot; Style=&quot;{StaticResource Quiet}&quot; Content=&quot;&amp;#xE8BB;&quot; FontSize=&quot;10&quot; AutomationProperties.Name=&quot;Close&quot;/&gt;
+    &lt;/StackPanel&gt;
+  &lt;/Grid&gt;
+&lt;/Window&gt;
 </code></pre>
   </main>
   <footer>
