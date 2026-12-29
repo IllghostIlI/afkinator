@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>AFKinator - Patch notes and versions</title>
+  <meta name="description" content="What changed in each version of AFKinator, with downloads for all of them.">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="source-page versions">
+    <div class="source-head">
+      <a class="brand" href="index.html"><img src="logo.svg" alt="">AFKinator</a>
+    </div>
+    <h1>Patch notes</h1>
+    <p class="intro">You can download any version here. To switch, close AFKinator first, then open the one you downloaded.</p>
+
+    <!-- Newest first. For a new release, copy a section and move the "latest" tag to it.
+         update-website.ps1 saves each version's exe in the versions folder. -->
+    <section class="release">
+      <header>
+        <div><h2>AFKinator 2.2 <span class="tag">Latest</span></h2><time datetime="2026-12-29">December 29, 2026</time></div>
+        <a class="get main" href="versions/AFKinator-2.2.exe" download>Download 2.2</a>
+      </header>
+      <p>Two modes, any speed. Each preset can now either keep you from being kicked or spam your actions while you're AFK.</p>
+      <h3>New</h3>
+      <ul>
+        <li><b>Stay AFK mode:</b> visits Roblox for a moment, then puts you back in the window you were using. Set it from 30 seconds to just under 20 minutes.</li>
+        <li><b>Spam mode:</b> stays in Roblox and repeats your keys and clicks, for example pressing E every 50 ms. Set it from 1 millisecond to just under 20 minutes.</li>
+        <li><b>Exact times:</b> type any number, including decimals, and choose ms, sec or min. This replaces the old 1 to 19 minute slider.</li>
+        <li><b>Separate times:</b> each preset remembers one time for Stay AFK and another for Spam.</li>
+      </ul>
+      <h3>Good to know</h3>
+      <ul>
+        <li>Your presets carry over and open in Stay AFK with the times you already had.</li>
+        <li>Spam pauses if you switch to another window, and carries on when you go back to Roblox. While it's paused, it still visits Roblox about every 10 minutes so you don't get kicked.</li>
+        <li>Many games can't keep up with very fast presses. 50 ms is a good place to start.</li>
+        <li>Spamming every few milliseconds keeps one processor core busy.</li>
+        <li>Going over 19 minutes is risky, because Roblox kicks you at 20. The app warns you if you do.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+        <li>The start/stop hotkey now works even while a preset is pressing Shift, Ctrl or Alt.</li>
+        <li>With long times, AFKinator no longer waits so long for you to pause that you could be kicked.</li>
+      </ul>
+    </section>
+
+    <section class="release">
+      <header>
+        <div><h2>AFKinator 2.1</h2><time datetime="2026-12-27">December 27, 2026</time></div>
+        <a class="get" href="versions/AFKinator-2.1.exe" download>Download 2.1</a>
+      </header>
+      <p>A new look, any key, any click, and a preset for every game.</p>
+      <h3>New</h3>
+      <ul>
+        <li><b>Any key:</b> letters, arrows, Shift, F-keys and the numpad. Add several and they play in order.</li>
+        <li><b>Clicks:</b> pick a spot right on top of your game, with a left or right click.</li>
+        <li><b>Presets:</b> save as many as you like, including several for the same game.</li>
+        <li><b>Game lookup:</b> paste a Roblox game link to fill in its name and cover art.</li>
+        <li><b>Test once:</b> play a preset right away to check that it works.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+        <li>New dark design with gradient colors.</li>
+        <li>A soft chime replaces the beep when you start and stop.</li>
+      </ul>
+      <p class="caution"><b>Going back from 2.2?</b> Version 2.1 doesn't have Spam mode, and opening it clears the Spam settings in your presets. Your keys, clicks and games are kept, and times are rounded to whole minutes.</p>
+    </section>
+
+    <section class="release">
+      <header>
+        <div><h2>AFKinator 1.0</h2><time datetime="2026-11-13">November 13, 2026</time></div>
+        <a class="get" href="versions/AFKinator-1.0.exe" download>Download 1.0</a>
+      </header>
+      <p>The first version: one small window that keeps you from being kicked.</p>
+      <ul>
+        <li>Switches to Roblox, taps a key, and switches back every 1 to 19 minutes.</li>
+        <li>Pick a key from a short list.</li>
+        <li>Start or stop it from anywhere with a hotkey.</li>
+      </ul>
+      <p class="caution"><b>Going back from 2.1 or 2.2?</b> Version 1.0 doesn't use presets. Yours stay saved for when you return to a newer version.</p>
+    </section>
+  </main>
+  <footer>
+    <a href="index.html">&larr; Back to home</a>
+  </footer>
+</body>
+</html>
