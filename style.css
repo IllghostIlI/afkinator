@@ -204,7 +204,21 @@ kbd.lit { background: linear-gradient(135deg, #1fa968, var(--violet)); box-shado
 .status { width: auto; padding: 16px 22px; background: #11162c; border-color: #36416b; }
 .status span { width: 10px; height: 10px; border-radius: 50%; background: #3be08f; box-shadow: 0 0 14px #3be08f; }
 
+.wide { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 40px; align-items: center; }
+.wide h2 { margin-top: 0; }
+.wide h2 + p { margin-top: 8px; color: var(--muted); line-height: 1.6; max-width: 46ch; }
+
+.modes { flex-direction: column; gap: 10px; padding: 0 18px; }
+.modes div { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 360px; padding: 11px 14px; border: 1px solid transparent; border-radius: 11px; background: #11162c; }
+.modes .on { background: rgba(91, 95, 239, 0.35); border-color: #3e7fa8; }
+.modes i { flex: none; width: 16px; height: 16px; border: 2px solid #5a69a8; border-radius: 50%; }
+.modes .on i { border-color: #35c3d6; background: radial-gradient(circle, #7fe3d0 0 3px, transparent 4px); }
+.modes p { flex: 1; font-size: 12px; color: var(--muted); }
+.modes b { display: block; font-size: 14px; color: var(--text); }
+.modes span { font-weight: 600; font-size: 14px; white-space: nowrap; }
+
 @media (max-width: 680px) {
+  .wide { grid-template-columns: minmax(0, 1fr); }
   .hero { padding-top: 56px; }
   .features { grid-template-columns: minmax(0, 1fr); padding: 64px 24px; gap: 44px; }
   .keys { gap: 7px; }

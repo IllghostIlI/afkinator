@@ -98,24 +98,50 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
-    <Style TargetType="Slider">
+    <Style x:Key="Segment" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
-        <Grid Height="26" Background="Transparent">
-          <Border Height="6" CornerRadius="3" Background="#28315A"/>
-          <Track x:Name="PART_Track">
-            <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton">
-              <Grid Background="Transparent"><Border Height="6" CornerRadius="3" Background="{StaticResource Accent}" Margin="0,0,-8,0"/></Grid>
-            </ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
-            <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton">
-              <Grid Background="Transparent"/>
-            </ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
-            <Track.Thumb><Thumb Cursor="Hand"><Thumb.Template><ControlTemplate TargetType="Thumb">
-              <Ellipse Width="20" Height="20" Fill="White" Stroke="#35A7D6" StrokeThickness="4"/>
-            </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
-          </Track>
-        </Grid>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Border x:Name="B" CornerRadius="7" Padding="14,6" Background="Transparent">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#1C2444"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="B" Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="White"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
+    <Style x:Key="Mode" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <DockPanel Background="Transparent">
+          <Grid Width="18" Height="18" Margin="0,2,12,0" VerticalAlignment="Top">
+            <Ellipse x:Name="Ring" Stroke="#5A69A8" StrokeThickness="2" Fill="{StaticResource Field}"/>
+            <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#7FE3D0" Visibility="Collapsed"/>
+          </Grid>
+          <ContentPresenter VerticalAlignment="Center"/>
+        </DockPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Ring" Property="Stroke" Value="#35C3D6"/><Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ModeRow" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource Field}"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="Margin" Value="0,8,0,0"/>
     </Style>
 
     <Style TargetType="CheckBox">
@@ -286,11 +312,57 @@
           </StackPanel></Border>
 
           <Border Style="{StaticResource CardBox}"><StackPanel>
-            <DockPanel>
-              <TextBlock x:Name="IntervalText" DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#7FE3D0"/>
-              <TextBlock Text="Repeat every" Style="{StaticResource Heading}"/>
-            </DockPanel>
-            <Slider x:Name="IntervalSlider" Minimum="1" Maximum="19" Value="10" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1" Margin="0,8,0,0" AutomationProperties.Name="Minutes between runs"/>
+            <TextBlock Text="Repeat" Style="{StaticResource Heading}"/>
+            <Border x:Name="AfkRow">
+              <Border.Style><Style TargetType="Border" BasedOn="{StaticResource ModeRow}"><Style.Triggers>
+                <DataTrigger Binding="{Binding IsChecked, ElementName=ModeAfk}" Value="True">
+                  <Setter Property="BorderBrush" Value="#3E7FA8"/>
+                  <Setter Property="Background"><Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#4D1FA968" Offset="0"/><GradientStop Color="#595B5FEF" Offset="1"/></LinearGradientBrush>
+                  </Setter.Value></Setter>
+                </DataTrigger>
+              </Style.Triggers></Style></Border.Style>
+              <DockPanel>
+                <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"><StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="AfkSec" GroupName="AfkUnit" Style="{StaticResource Segment}" Content="sec" AutomationProperties.Name="Stay AFK: seconds"/>
+                  <RadioButton x:Name="AfkMin" GroupName="AfkUnit" Style="{StaticResource Segment}" Content="min" AutomationProperties.Name="Stay AFK: minutes"/>
+                </StackPanel></Border>
+                <TextBox x:Name="AfkBox" DockPanel.Dock="Right" Style="{StaticResource BaseField}" Width="76" MaxLength="8" VerticalAlignment="Center" AutomationProperties.Name="Stay AFK: repeat every"/>
+                <TextBlock DockPanel.Dock="Right" Text="every" Foreground="{StaticResource Muted}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                <RadioButton x:Name="ModeAfk" GroupName="Mode" Style="{StaticResource Mode}" VerticalAlignment="Center" AutomationProperties.Name="Stay AFK">
+                  <StackPanel>
+                    <TextBlock Text="Stay AFK" FontWeight="SemiBold"/>
+                    <TextBlock Text="Visits Roblox, then puts you back" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </RadioButton>
+              </DockPanel>
+            </Border>
+            <Border x:Name="SpamRow">
+              <Border.Style><Style TargetType="Border" BasedOn="{StaticResource ModeRow}"><Style.Triggers>
+                <DataTrigger Binding="{Binding IsChecked, ElementName=ModeSpam}" Value="True">
+                  <Setter Property="BorderBrush" Value="#3E7FA8"/>
+                  <Setter Property="Background"><Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#4D1FA968" Offset="0"/><GradientStop Color="#595B5FEF" Offset="1"/></LinearGradientBrush>
+                  </Setter.Value></Setter>
+                </DataTrigger>
+              </Style.Triggers></Style></Border.Style>
+              <DockPanel>
+                <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"><StackPanel Orientation="Horizontal">
+                  <RadioButton x:Name="SpamMs" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="ms" AutomationProperties.Name="Spam: milliseconds"/>
+                  <RadioButton x:Name="SpamSec" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="sec" AutomationProperties.Name="Spam: seconds"/>
+                  <RadioButton x:Name="SpamMin" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="min" AutomationProperties.Name="Spam: minutes"/>
+                </StackPanel></Border>
+                <TextBox x:Name="SpamBox" DockPanel.Dock="Right" Style="{StaticResource BaseField}" Width="76" MaxLength="8" VerticalAlignment="Center" AutomationProperties.Name="Spam: repeat every"/>
+                <TextBlock DockPanel.Dock="Right" Text="every" Foreground="{StaticResource Muted}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                <RadioButton x:Name="ModeSpam" GroupName="Mode" Style="{StaticResource Mode}" VerticalAlignment="Center" AutomationProperties.Name="Spam">
+                  <StackPanel>
+                    <TextBlock Text="Spam" FontWeight="SemiBold"/>
+                    <TextBlock Text="Stays in Roblox" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </RadioButton>
+              </DockPanel>
+            </Border>
+            <TextBlock x:Name="TimeHint" Foreground="{StaticResource Muted}" FontSize="13" Margin="2,10,0,0" TextWrapping="Wrap"/>
           </StackPanel></Border>
 
           <Border Style="{StaticResource CardBox}"><StackPanel>

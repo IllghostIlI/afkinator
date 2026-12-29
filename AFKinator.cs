@@ -1,6 +1,7 @@
 // AFKinator 2 - keeps Roblox from kicking you for being idle.
 // Every few minutes it flips to the Roblox window for a moment, plays your preset's
 // key presses and clicks, and flips back to whatever you were doing.
+// Presets in Spam mode stay in the Roblox window and keep repeating there instead.
 //
 // The window layout is in MainWindow.xaml. Build with build.ps1, which uses the
 // C# compiler that ships with Windows (C# 5, .NET Framework 4).
@@ -10,6 +11,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -35,8 +37,8 @@ using IOPath = System.IO.Path;
 [assembly: System.Reflection.AssemblyTitle("AFKinator")]
 [assembly: System.Reflection.AssemblyProduct("AFKinator")]
 [assembly: System.Reflection.AssemblyDescription("Prevents the Roblox 20-minute idle kick")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.2.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 
 namespace AFKinator
@@ -77,6 +79,30 @@ namespace AFKinator
         [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
         [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
         [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
+
+        [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int infoClass, ref THROTTLING info, int size);
+        [StructLayout(LayoutKind.Sequential)] struct THROTTLING { public uint Version, ControlMask, StateMask; }
+
+        // Windows 11 makes timers coarse for programs whose window is covered, and Roblox usually covers this one.
+        public static void AllowPreciseTimers()
+        {
+            THROTTLING t = new THROTTLING { Version = 1, ControlMask = 4 /*IGNORE_TIMER_RESOLUTION*/, StateMask = 0 /*off*/ };
+            try { SetProcessInformation(GetCurrentProcess(), 4 /*ProcessPowerThrottling*/, ref t, Marshal.SizeOf(typeof(THROTTLING))); }
+            catch (EntryPointNotFoundException) { } // older Windows doesn't need it
+        }
+
+        // Thread.Sleep, but accurate to a fraction of a millisecond.
+        public static void Wait(double ms)
+        {
+            Stopwatch w = Stopwatch.StartNew();
+            for (double left = ms; left > 0; left = ms - w.Elapsed.TotalMilliseconds)
+            {
+                if (left > 2.5) Thread.Sleep((int)(left - 1.5)); else Thread.SpinWait(40);
+            }
+        }
 
         public const int SW_MINIMIZE = 6, SW_RESTORE = 9;
 
@@ -152,7 +178,8 @@ namespace AFKinator
         }
 
         // Games read hardware scan codes more reliably than virtual keys.
-        public static void TapKey(int vk)
+        // "pace" shortens the pauses (1 = normal) when a preset repeats very quickly.
+        public static void TapKey(int vk, double pace)
         {
             uint code = MapVirtualKey((uint)vk, 4 /*VK_TO_VSC_EX*/);
             uint flags = 0x8; // SCANCODE
@@ -161,20 +188,53 @@ namespace AFKinator
             if ((code & 0xFF00) != 0 || (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5D ||
                 vk == 0x6F || vk == 0x90 || vk == 0xA3 || vk == 0xA5) flags |= 0x1;
             SendKey(0, (ushort)(code & 0xFF), flags);
-            Thread.Sleep(90);
+            Wait(90 * pace);
             SendKey(0, (ushort)(code & 0xFF), flags | 0x2);
         }
 
-        public static void Click(int x, int y, bool right)
+        public static void Click(int x, int y, bool right, double pace)
         {
-            SetCursorPos(x, y);
-            // A tiny wiggle, so the game notices the mouse has arrived before the click.
-            SendMouse(1, 0, 0x1); Thread.Sleep(30);
-            SendMouse(-1, 0, 0x1); Thread.Sleep(30);
-            SetCursorPos(x, y); Thread.Sleep(40);
+            POINT at;
+            if (pace >= 1 || !GetCursorPos(out at) || at.X != x || at.Y != y)
+            {
+                SetCursorPos(x, y);
+                // A tiny wiggle, so the game notices the mouse has arrived before the click.
+                SendMouse(1, 0, 0x1); Wait(30 * pace);
+                SendMouse(-1, 0, 0x1); Wait(30 * pace);
+                SetCursorPos(x, y); Wait(40 * pace);
+            }
             SendMouse(0, 0, right ? 0x8u : 0x2u);
-            Thread.Sleep(80);
+            Wait(80 * pace);
             SendMouse(0, 0, right ? 0x10u : 0x4u);
+        }
+    }
+
+    // How often a preset repeats: anything from 1 millisecond to just under 20 minutes.
+    static class Interval
+    {
+        public const int Min = 1, Max = 20 * 60000 - 1, Default = 10 * 60000, DefaultSpam = 50;
+        public const int AfkMin = 30000; // Stay AFK switches windows each time, so it can't be faster than this
+        public static readonly int[] UnitMs = { 1, 1000, 60000 };
+        static readonly string[] Short = { " ms", " sec", " min" };
+
+        // The unit (0 = ms, 1 = seconds, 2 = minutes) that shows this interval most naturally.
+        public static int UnitFor(int ms) { return ms < 1000 ? 0 : ms % 60000 == 0 ? 2 : 1; }
+
+        public static string Number(int ms, int unit)
+        {
+            return ((decimal)ms / UnitMs[unit]).ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        public static string Text(int ms) { int u = UnitFor(ms); return Number(ms, u) + Short[u]; }
+
+        // Accepts 1.5 and 1,5. Returns 0 if it isn't a number or is out of range.
+        public static int Parse(string text, int unit, int min)
+        {
+            decimal n;
+            if (!decimal.TryParse((text ?? "").Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n)) return 0;
+            if (n <= 0 || n > Max) return 0;
+            n = Math.Round(n * UnitMs[unit]);
+            return n < min || n > Max ? 0 : (int)n;
         }
     }
 
@@ -288,7 +348,16 @@ namespace AFKinator
         [DataMember] public string GameName { get; set; }
         [DataMember] public long PlaceId { get; set; }
         [DataMember] public long UniverseId { get; set; }
-        [DataMember] public int Minutes { get; set; }
+        [DataMember] public bool Spam { get; set; }       // false = Stay AFK, true = Spam
+        [DataMember] public int IntervalMs { get; set; }  // Stay AFK
+        [DataMember] public int SpamMs { get; set; }      // Spam
+        public int EveryMs { get { return Spam ? SpamMs : IntervalMs; } }
+        // Whole minutes, as saved by versions before 2.2.
+        [DataMember] public int Minutes
+        {
+            get { return Math.Max(1, Math.Min(19, IntervalMs / 60000)); }
+            set { if (IntervalMs == 0) IntervalMs = Math.Max(1, Math.Min(19, value)) * 60000; }
+        }
         [DataMember] public List<GameAction> Actions { get; set; }
 
         public ImageSource Icon { get; set; }
@@ -310,7 +379,7 @@ namespace AFKinator
 
         public static Preset Create(string name, int vk)
         {
-            Preset p = new Preset { Name = name, Minutes = 10, Actions = new List<GameAction>() };
+            Preset p = new Preset { Name = name, IntervalMs = Interval.Default, SpamMs = Interval.DefaultSpam, Actions = new List<GameAction>() };
             p.Actions.Add(new GameAction { Vk = vk });
             return p;
         }
@@ -358,7 +427,8 @@ namespace AFKinator
             {
                 if (p.Actions == null) p.Actions = new List<GameAction>();
                 p.Actions.RemoveAll(a => a == null);
-                p.Minutes = Math.Max(1, Math.Min(19, p.Minutes));
+                p.IntervalMs = p.IntervalMs == 0 ? Interval.Default : Math.Max(Interval.AfkMin, Math.Min(Interval.Max, p.IntervalMs));
+                p.SpamMs = p.SpamMs == 0 ? Interval.DefaultSpam : Math.Max(Interval.Min, Math.Min(Interval.Max, p.SpamMs));
                 LoadArt(p);
             }
             if (data.HotkeyVk == 0) data.HotkeyVk = 0x77; // F8
@@ -381,7 +451,7 @@ namespace AFKinator
                     if (eq < 0) continue;
                     string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
                     int n;
-                    if (k == "interval" && int.TryParse(v, out n)) p.Minutes = n;
+                    if (k == "interval" && int.TryParse(v, out n)) p.IntervalMs = Math.Max(1, Math.Min(19, n)) * 60000;
                     else if (k == "key" && v.Length == 1) p.Actions[0].Vk = v[0];
                     else if (k == "beep") data.Beep = v != "0";
                     else if (k == "hotkey" && int.TryParse(v, out n) && (n & 0xFFFF) != 0)
@@ -586,15 +656,13 @@ namespace AFKinator
                     if (Native.GetForegroundWindow() != game) { problem = "Interrupted because you switched windows"; break; }
                     if (a.IsClick)
                     {
-                        Native.RECT r;
-                        if (!Native.GetClientArea(game, out r)) { problem = "Couldn't find the game window"; break; }
-                        int x = r.Left + (int)Math.Min(r.Right - r.Left - 1, a.X * (r.Right - r.Left));
-                        int y = r.Top + (int)Math.Min(r.Bottom - r.Top - 1, a.Y * (r.Bottom - r.Top));
-                        if (!Native.WindowIsAt(game, x, y)) { problem = "A click was skipped because another window covers that spot"; continue; }
-                        Native.Click(x, y, a.RightButton);
+                        int x, y;
+                        if (!Locate(game, a, out x, out y)) { problem = "Couldn't find the game window"; break; }
+                        if (!Native.WindowIsAt(game, x, y)) { problem = Covered; continue; }
+                        Native.Click(x, y, a.RightButton, 1);
                         clicked = true;
                     }
-                    else Native.TapKey(a.Vk);
+                    else Native.TapKey(a.Vk, 1);
                     sent++;
                     Thread.Sleep(200);
                 }
@@ -605,6 +673,84 @@ namespace AFKinator
             if (wasMinimized) Native.ShowWindow(game, Native.SW_MINIMIZE);
             if (previous != game && (stillInGame || wasMinimized)) Native.Focus(previous);
             return problem;
+        }
+
+        const string Covered = "A click was skipped because another window covers that spot";
+        public static int Repeats; // how many times Spam mode, below, has gone round
+        public static DateTime NextRound; // UTC. Kept between calls, so leaving the game and coming back doesn't cut an interval short
+
+        // The screen position of a click.
+        static bool Locate(IntPtr game, GameAction a, out int x, out int y)
+        {
+            Native.RECT r;
+            x = y = 0;
+            if (!Native.GetClientArea(game, out r)) return false;
+            x = r.Left + (int)Math.Min(r.Right - r.Left - 1, a.X * (r.Right - r.Left));
+            y = r.Top + (int)Math.Min(r.Bottom - r.Top - 1, a.Y * (r.Bottom - r.Top));
+            return true;
+        }
+
+        // Spam mode: switches to the game and repeats the actions there until you stop it, you switch to
+        // another window, or "until" passes. Returns false if it couldn't switch to the game.
+        // Runs on a background thread.
+        public static bool Repeat(IntPtr game, List<GameAction> actions, int intervalMs, DateTime until, out string problem)
+        {
+            problem = null;
+            if (Native.IsIconic(game)) { Native.ShowWindow(game, Native.SW_RESTORE); Thread.Sleep(300); }
+            if (Native.GetForegroundWindow() != game)
+            {
+                if (!Native.Focus(game)) return false;
+                Thread.Sleep(150);
+            }
+
+            // Squeeze the usual pauses so one round of actions fits inside the interval.
+            double normal = actions.Sum(a => a.IsClick ? 380.0 : 290.0);
+            double pace = Math.Min(1, 0.8 * intervalMs / normal);
+            Native.timeBeginPeriod(1);
+            try
+            {
+                while (DateTime.UtcNow < NextRound)
+                {
+                    if (!MayContinue(game, until)) return true;
+                    Native.Wait(Math.Min(50, Math.Max(0.1, (NextRound - DateTime.UtcNow).TotalMilliseconds)));
+                }
+                Stopwatch clock = Stopwatch.StartNew();
+                for (double due = intervalMs; ; due += intervalMs)
+                {
+                    bool any = false;
+                    if (!MayContinue(game, until)) return true;
+                    NextRound = DateTime.UtcNow.AddMilliseconds(intervalMs);
+                    foreach (GameAction a in actions)
+                    {
+                        if (!MayContinue(game, until)) return true;
+                        if (a.IsClick)
+                        {
+                            int x, y;
+                            if (!Locate(game, a, out x, out y)) return true;
+                            if (!Native.WindowIsAt(game, x, y)) { problem = Covered; continue; }
+                            Native.Click(x, y, a.RightButton, pace);
+                        }
+                        else Native.TapKey(a.Vk, pace);
+                        any = true;
+                        Native.Wait(200 * pace);
+                    }
+                    if (any) Interlocked.Increment(ref Repeats);
+
+                    double now = clock.Elapsed.TotalMilliseconds;
+                    if (due < now) due = now; // running behind: carry on from here, without a burst to catch up
+                    for (double left = due - now; left > 0; left = due - clock.Elapsed.TotalMilliseconds)
+                    {
+                        Native.Wait(Math.Min(left, 50));
+                        if (!MayContinue(game, until)) return true;
+                    }
+                }
+            }
+            finally { Native.timeEndPeriod(1); }
+        }
+
+        static bool MayContinue(IntPtr game, DateTime until)
+        {
+            return !Cancel && Native.GetForegroundWindow() == game && DateTime.UtcNow < until;
         }
     }
 
@@ -698,6 +844,7 @@ namespace AFKinator
     class MainController
     {
         const int HOTKEY_ID = 1, WM_HOTKEY = 0x0312;
+        const int VISIT_MINUTES = 10; // Spam mode: how often to look in on games that aren't in front
 
         public readonly Window Window;
         readonly Store store;
@@ -707,17 +854,20 @@ namespace AFKinator
 
         readonly ListBox presetList;
         readonly TextBox nameBox, linkBox;
-        readonly TextBlock linkStatus, intervalText, statusText, detailText, overlayTitle, overlayText, noActions, hotkeyWarning;
+        // Index 0 is the Stay AFK row, 1 is the Spam row.
+        readonly RadioButton[] modeButtons;
+        readonly TextBox[] timeBoxes;
+        readonly TextBlock linkStatus, timeHint, statusText, detailText, overlayTitle, overlayText, noActions, hotkeyWarning;
         readonly Button startButton, testButton, fetchButton, hotkeyButton, overlayOk, overlayCancel;
-        readonly Slider intervalSlider;
+        readonly RadioButton[][] unitButtons; // ms, sec, min (Stay AFK has no ms)
         readonly CheckBox beepBox;
         readonly ItemsControl actionList;
         readonly FrameworkElement overlay, hero;
         readonly Ellipse statusDot;
 
         IntPtr handle;
-        bool loadingPreset, running, playing, picking;
-        DateTime nextRun;
+        bool loadingPreset, running, playing, picking, spamming, goToGame;
+        DateTime nextRun, nextVisit;
         string waitNote, lastResult = "Nothing sent yet";
 
         // What the "press a key" / "are you sure" panel does with its answer.
@@ -737,13 +887,20 @@ namespace AFKinator
                 Window = (Window)XamlReader.Load(s);
 
             presetList = Find<ListBox>("PresetList"); nameBox = Find<TextBox>("NameBox"); linkBox = Find<TextBox>("LinkBox");
-            linkStatus = Find<TextBlock>("LinkStatus"); intervalText = Find<TextBlock>("IntervalText");
+            linkStatus = Find<TextBlock>("LinkStatus"); timeHint = Find<TextBlock>("TimeHint");
             statusText = Find<TextBlock>("StatusText"); detailText = Find<TextBlock>("DetailText");
             overlayTitle = Find<TextBlock>("OverlayTitle"); overlayText = Find<TextBlock>("OverlayText");
             noActions = Find<TextBlock>("NoActions"); hotkeyWarning = Find<TextBlock>("HotkeyWarning");
             startButton = Find<Button>("StartButton"); testButton = Find<Button>("TestButton"); fetchButton = Find<Button>("FetchButton");
             hotkeyButton = Find<Button>("HotkeyButton"); overlayOk = Find<Button>("OverlayOk"); overlayCancel = Find<Button>("OverlayCancel");
-            intervalSlider = Find<Slider>("IntervalSlider"); beepBox = Find<CheckBox>("BeepBox");
+            modeButtons = new[] { Find<RadioButton>("ModeAfk"), Find<RadioButton>("ModeSpam") };
+            timeBoxes = new[] { Find<TextBox>("AfkBox"), Find<TextBox>("SpamBox") };
+            unitButtons = new[]
+            {
+                new[] { null, Find<RadioButton>("AfkSec"), Find<RadioButton>("AfkMin") },
+                new[] { Find<RadioButton>("SpamMs"), Find<RadioButton>("SpamSec"), Find<RadioButton>("SpamMin") }
+            };
+            beepBox = Find<CheckBox>("BeepBox");
             actionList = Find<ItemsControl>("ActionList"); overlay = Find<FrameworkElement>("Overlay"); hero = Find<FrameworkElement>("Hero");
             statusDot = Find<Ellipse>("StatusDot");
 
@@ -804,15 +961,17 @@ namespace AFKinator
             DataObject.AddPastingHandler(linkBox, (s, e) =>
                 Window.Dispatcher.BeginInvoke(new Action(async () => await FetchGame()), DispatcherPriority.Background));
 
-            intervalSlider.ValueChanged += delegate
+            foreach (int m in new[] { 0, 1 })
             {
-                int m = (int)intervalSlider.Value;
-                intervalText.Text = m == 1 ? "1 minute" : m + " minutes";
-                if (loadingPreset) return;
-                Current.Minutes = m;
-                ClampNextRun();
-                SaveSoon();
-            };
+                int mode = m;
+                modeButtons[mode].Checked += delegate { SetMode(mode); };
+                // Clicking anywhere in a row picks that mode.
+                Find<Border>(mode == 0 ? "AfkRow" : "SpamRow").PreviewMouseLeftButtonDown += delegate { modeButtons[mode].IsChecked = true; };
+                timeBoxes[mode].TextChanged += delegate { ReadTime(mode); };
+                timeBoxes[mode].LostKeyboardFocus += delegate { if (ParseTime(mode) == 0) ShowTimes(); }; // not usable: go back to the last good time
+                timeBoxes[mode].KeyDown += (s, e) => { if (e.Key == Key.Enter) Keyboard.ClearFocus(); };
+                foreach (RadioButton unit in unitButtons[mode]) if (unit != null) unit.Checked += delegate { ReadTime(mode); };
+            }
             beepBox.Click += delegate { data.Beep = beepBox.IsChecked == true; SaveSoon(); };
 
             Find<Button>("AddKeyButton").Click += delegate { CaptureActionKey(null); };
@@ -854,11 +1013,70 @@ namespace AFKinator
             nameBox.Text = p.Name;
             linkBox.Text = p.Link;
             SetLinkStatus("Fills in the game's name and cover art for you.", false);
-            intervalSlider.Value = p.Minutes;
             loadingPreset = false;
+            ShowTimes();
             RefreshActions();
             ClampNextRun();
             SaveSoon();
+        }
+
+        // ---------- Mode and interval ----------
+
+        int ParseTime(int mode)
+        {
+            int unit = Array.FindIndex(unitButtons[mode], b => b != null && b.IsChecked == true);
+            return unit < 0 ? 0 : Interval.Parse(timeBoxes[mode].Text, unit, mode == 0 ? Interval.AfkMin : Interval.Min);
+        }
+
+        void ShowTimes()
+        {
+            bool was = loadingPreset;
+            loadingPreset = true;
+            foreach (int mode in new[] { 0, 1 })
+            {
+                int ms = mode == 0 ? Current.IntervalMs : Current.SpamMs, unit = Interval.UnitFor(ms);
+                unitButtons[mode][unit].IsChecked = true;
+                timeBoxes[mode].Text = Interval.Number(ms, unit);
+            }
+            modeButtons[Current.Spam ? 1 : 0].IsChecked = true;
+            loadingPreset = was;
+            ShowTimeHint(true);
+        }
+
+        void SetMode(int mode)
+        {
+            if (loadingPreset) return;
+            Current.Spam = mode == 1;
+            ShowTimeHint(ParseTime(mode) != 0);
+            ClampNextRun();
+            UpdateStatus();
+            SaveSoon();
+        }
+
+        void ReadTime(int mode)
+        {
+            if (loadingPreset) return;
+            modeButtons[mode].IsChecked = true; // editing a row's time picks that mode
+            int ms = ParseTime(mode);
+            if (ms != 0)
+            {
+                if (mode == 0) Current.IntervalMs = ms; else Current.SpamMs = ms;
+                ClampNextRun();
+                SaveSoon();
+            }
+            ShowTimeHint(ms != 0);
+        }
+
+        void ShowTimeHint(bool valid)
+        {
+            int ms = Current.EveryMs;
+            timeHint.Foreground = (Brush)Window.Resources[valid ? "Muted" : "Danger"];
+            timeHint.Text = !valid ? (Current.Spam ? "Enter a time from 1 ms up to just under 20 minutes."
+                    : "Stay AFK needs 30 seconds up to just under 20 minutes. Use Spam for anything faster.")
+                : ms > 19 * 60000 ? "Very close to Roblox's 20-minute limit, so you could still be kicked. 19 minutes or less is safer."
+                : !Current.Spam ? "Keep using your PC. It waits for you to pause before switching."
+                : ms < 20 ? "This is faster than most games can keep up with, so some presses may not count."
+                : "Pauses if you switch to another window, and carries on when you go back to Roblox.";
         }
 
         void AddPreset(Preset p)
@@ -875,7 +1093,7 @@ namespace AFKinator
             AddPreset(new Preset
             {
                 Name = UniqueName(p.Name), GameName = p.GameName, PlaceId = p.PlaceId, UniverseId = p.UniverseId,
-                Minutes = p.Minutes, Actions = p.Actions.Select(a => a.Copy()).ToList(), Icon = p.Icon, Cover = p.Cover
+                Spam = p.Spam, IntervalMs = p.IntervalMs, SpamMs = p.SpamMs, Actions = p.Actions.Select(a => a.Copy()).ToList(), Icon = p.Icon, Cover = p.Cover
             });
         }
 
@@ -959,6 +1177,7 @@ namespace AFKinator
             actionList.ItemsSource = list;
             noActions.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (running && list.Count == 0) SetRunning(false);
+            if (running) AcceptHotkeyWithModifiers(true);
             UpdateStatus();
         }
 
@@ -1090,6 +1309,17 @@ namespace AFKinator
             return ok;
         }
 
+        // If a preset presses Shift, Ctrl or Alt, your hotkey can arrive looking like Shift+F8.
+        // While running, accept those too, so the hotkey always stops it.
+        void AcceptHotkeyWithModifiers(bool on)
+        {
+            for (int extra = 1; extra < 8; extra++) Native.UnregisterHotKey(handle, HOTKEY_ID + extra);
+            if (!on || !Current.Actions.Any(a => a.IsKey && ((a.Vk >= 0x10 && a.Vk <= 0x12) || (a.Vk >= 0xA0 && a.Vk <= 0xA5)))) return;
+            for (int extra = 1; extra < 8; extra++)
+                if ((extra & data.HotkeyMods) == 0)
+                    Native.RegisterHotKey(handle, HOTKEY_ID + extra, 0x4000u | (uint)(data.HotkeyMods | extra), (uint)data.HotkeyVk);
+        }
+
         void CaptureHotkey()
         {
             Native.UnregisterHotKey(handle, HOTKEY_ID); // so the current one can be pressed again
@@ -1119,7 +1349,7 @@ namespace AFKinator
 
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
-            if (msg == WM_HOTKEY && w.ToInt32() == HOTKEY_ID && !picking) { SetRunning(!running); handled = true; }
+            if (msg == WM_HOTKEY && w.ToInt32() >= HOTKEY_ID && w.ToInt32() < HOTKEY_ID + 8 && !picking) { SetRunning(!running); handled = true; }
             return IntPtr.Zero;
         }
 
@@ -1131,27 +1361,88 @@ namespace AFKinator
             running = on;
             waitNote = null;
             Native.KeepAwake(on);
-            if (on) nextRun = DateTime.Now.AddSeconds(3); else Player.Cancel = true;
+            AcceptHotkeyWithModifiers(on);
+            if (on)
+            {
+                nextRun = DateTime.Now.AddSeconds(3);
+                nextVisit = DateTime.Now.AddMinutes(VISIT_MINUTES);
+                goToGame = true;
+                Player.Repeats = 0;
+                Player.NextRound = DateTime.MinValue;
+                ShowTimes();
+            }
+            else Player.Cancel = true;
             if (data.Beep) Chime.Play(on);
             UpdateStatus();
         }
 
         void ClampNextRun()
         {
-            DateTime latest = DateTime.Now.AddMinutes(Current.Minutes);
+            DateTime latest = DateTime.Now.AddMilliseconds(Current.EveryMs);
             if (nextRun > latest) nextRun = latest;
+            if (Player.NextRound > latest.ToUniversalTime()) Player.NextRound = latest.ToUniversalTime();
         }
 
         async void OnTick()
         {
             if (running && !playing && !picking && DateTime.Now >= nextRun)
             {
-                // Wait for a pause in your typing or mouse use (up to a minute), so nothing gets mixed up.
-                if (Native.UserIdleMs() < 1500 && (DateTime.Now - nextRun).TotalSeconds < 60) waitNote = "Waiting for you to pause...";
-                else await PlayNow(false);
+                if (Current.Spam) await PlaySpam();
+                else if (!WaitForPause(nextRun)) await PlayNow(false);
             }
             UpdateStatus();
         }
+
+        // Waits for a pause in your typing or mouse use, so nothing gets mixed up. Gives up after a minute,
+        // or sooner if waiting would run into the 20-minute limit.
+        bool WaitForPause(DateTime since)
+        {
+            int limit = Math.Max(0, Math.Min(60000, 20 * 60000 - 15000 - (Current.Spam ? VISIT_MINUTES * 60000 : Current.IntervalMs)));
+            if (Native.UserIdleMs() >= 1500 || (DateTime.Now - since).TotalMilliseconds >= limit) return false;
+            waitNote = "Waiting for you to pause...";
+            return true;
+        }
+
+        async Task PlaySpam()
+        {
+            List<IntPtr> games = Player.Windows();
+            if (games.Count == 0) { await PlayNow(false); return; } // says so, and tries again later
+            IntPtr front = Native.GetForegroundWindow();
+            bool inGame = games.Contains(front);
+
+            // Games that aren't in front still need a visit now and then to avoid the idle kick.
+            if (DateTime.Now >= nextVisit && (!inGame || games.Count > 1))
+            {
+                if (inGame || !WaitForPause(nextVisit)) await PlayNow(false);
+                return;
+            }
+            if (!inGame && !goToGame) { waitNote = "Paused - go back to Roblox to carry on"; return; }
+
+            List<GameAction> actions = Current.Actions.Select(a => a.Copy()).ToList();
+            int interval = Current.EveryMs;
+            DateTime until = games.Count > 1 ? nextVisit.ToUniversalTime() : DateTime.MaxValue;
+            string problem = null;
+            bool ok = false;
+            playing = spamming = true;
+            Player.Cancel = false;
+            waitNote = null;
+            try { ok = await Task.Run(() => Player.Repeat(inGame ? front : games[0], actions, interval, until, out problem)); }
+            finally { playing = spamming = false; }
+
+            if (ok)
+            {
+                goToGame = false;
+                if (games.Count == 1) nextVisit = DateTime.Now.AddMinutes(VISIT_MINUTES);
+                lastResult = problem ?? RepeatsText() + ", last at " + DateTime.Now.ToString("h:mm tt");
+            }
+            else
+            {
+                lastResult = "Couldn't switch to Roblox (" + DateTime.Now.ToString("h:mm tt") + ")";
+                nextRun = DateTime.Now.AddSeconds(5);
+            }
+        }
+
+        static string RepeatsText() { return "Repeated " + Player.Repeats.ToString("N0") + (Player.Repeats == 1 ? " time" : " times"); }
 
         async Task PlayNow(bool test)
         {
@@ -1190,7 +1481,12 @@ namespace AFKinator
             lastResult = problem != null ? problem + " (" + time + ")"
                 : "Last sent at " + time + (games.Count > 1 ? " to " + games.Count + " Roblox windows" : "");
             // If nothing reached a game, try again soon rather than risk the 20-minute kick.
-            if (!missedGame) nextRun = DateTime.Now.AddMinutes(Current.Minutes);
+            if (!missedGame)
+            {
+                nextRun = DateTime.Now.AddMilliseconds(Current.EveryMs);
+                nextVisit = DateTime.Now.AddMinutes(VISIT_MINUTES);
+                if (Current.Spam) { Player.NextRound = nextRun.ToUniversalTime(); nextRun = DateTime.Now; }
+            }
             else if (!test) nextRun = DateTime.Now.AddSeconds(30);
             UpdateStatus();
         }
@@ -1206,7 +1502,12 @@ namespace AFKinator
             statusDot.Fill = (Brush)Window.Resources[running ? "Good" : "Muted"];
             detailText.Text = lastResult;
 
-            if (playing) statusText.Text = "Sending to Roblox...";
+            if (spamming)
+            {
+                statusText.Text = "Running - every " + Interval.Text(Current.EveryMs);
+                detailText.Text = RepeatsText();
+            }
+            else if (playing) statusText.Text = "Sending to Roblox...";
             else if (!running) statusText.Text = hasActions ? "Stopped" : "Add an action to get started";
             else if (waitNote != null) statusText.Text = waitNote;
             else
@@ -1241,6 +1542,7 @@ namespace AFKinator
                     MessageBox.Show("AFKinator is already running. Close that one first.", "AFKinator", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
+                Native.AllowPreciseTimers();
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 new Application().Run(new MainController(new Store(folder)).Window);
             }
