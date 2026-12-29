@@ -346,21 +346,54 @@
                   </Setter.Value></Setter>
                 </DataTrigger>
               </Style.Triggers></Style></Border.Style>
-              <DockPanel>
-                <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"><StackPanel Orientation="Horizontal">
-                  <RadioButton x:Name="SpamMs" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="ms" AutomationProperties.Name="Spam: milliseconds"/>
-                  <RadioButton x:Name="SpamSec" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="sec" AutomationProperties.Name="Spam: seconds"/>
-                  <RadioButton x:Name="SpamMin" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="min" AutomationProperties.Name="Spam: minutes"/>
-                </StackPanel></Border>
-                <TextBox x:Name="SpamBox" DockPanel.Dock="Right" Style="{StaticResource BaseField}" Width="76" MaxLength="8" VerticalAlignment="Center" AutomationProperties.Name="Spam: repeat every"/>
-                <TextBlock DockPanel.Dock="Right" Text="every" Foreground="{StaticResource Muted}" Margin="12,0,8,0" VerticalAlignment="Center"/>
-                <RadioButton x:Name="ModeSpam" GroupName="Mode" Style="{StaticResource Mode}" VerticalAlignment="Center" AutomationProperties.Name="Spam">
+              <StackPanel>
+                <DockPanel>
+                  <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"
+                          Visibility="{Binding IsChecked, ElementName=ModeSpam, Converter={StaticResource Show}}"><StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="OneSpeed" GroupName="Speeds" Style="{StaticResource Segment}" Content="One speed"/>
+                    <RadioButton x:Name="SpeedEach" GroupName="Speeds" Style="{StaticResource Segment}" Content="Speed per action"/>
+                  </StackPanel></Border>
+                  <RadioButton x:Name="ModeSpam" GroupName="Mode" Style="{StaticResource Mode}" VerticalAlignment="Center" AutomationProperties.Name="Spam">
+                    <StackPanel>
+                      <TextBlock Text="Spam" FontWeight="SemiBold"/>
+                      <TextBlock Text="Stays in Roblox" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </RadioButton>
+                </DockPanel>
+                <Border BorderBrush="#3E5A8C" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,2,0,0"
+                        Visibility="{Binding IsChecked, ElementName=ModeSpam, Converter={StaticResource Show}}">
                   <StackPanel>
-                    <TextBlock Text="Spam" FontWeight="SemiBold"/>
-                    <TextBlock Text="Stays in Roblox" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                    <DockPanel Margin="0,8,0,0" Visibility="{Binding IsChecked, ElementName=OneSpeed, Converter={StaticResource Show}}">
+                      <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"><StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="SpamMs" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="ms" AutomationProperties.Name="Spam: milliseconds"/>
+                        <RadioButton x:Name="SpamSec" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="sec" AutomationProperties.Name="Spam: seconds"/>
+                        <RadioButton x:Name="SpamMin" GroupName="SpamUnit" Style="{StaticResource Segment}" Content="min" AutomationProperties.Name="Spam: minutes"/>
+                      </StackPanel></Border>
+                      <TextBox x:Name="SpamBox" DockPanel.Dock="Right" Style="{StaticResource BaseField}" Width="76" MaxLength="8" VerticalAlignment="Center" AutomationProperties.Name="Spam: repeat every"/>
+                      <TextBlock DockPanel.Dock="Right" Text="every" Foreground="{StaticResource Muted}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                      <TextBlock Text="All actions" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <ItemsControl x:Name="SpeedList" Focusable="False" Visibility="{Binding IsChecked, ElementName=SpeedEach, Converter={StaticResource Show}}">
+                      <ItemsControl.ItemTemplate><DataTemplate>
+                        <DockPanel Margin="0,8,0,0">
+                          <Border Width="26" Height="26" CornerRadius="13" Background="{StaticResource Accent}" Margin="0,0,12,0">
+                            <TextBlock Text="{Binding Number}" FontSize="12" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                          </Border>
+                          <Border DockPanel.Dock="Right" Background="{StaticResource Field}" BorderBrush="#36416B" BorderThickness="1" CornerRadius="9" Padding="2" Margin="8,0,0,0" VerticalAlignment="Center"><StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{StaticResource Segment}" Content="ms" IsChecked="{Binding IsMs, Mode=TwoWay}"/>
+                            <RadioButton Style="{StaticResource Segment}" Content="sec" IsChecked="{Binding IsSec, Mode=TwoWay}"/>
+                            <RadioButton Style="{StaticResource Segment}" Content="min" IsChecked="{Binding IsMin, Mode=TwoWay}"/>
+                          </StackPanel></Border>
+                          <TextBox DockPanel.Dock="Right" Style="{StaticResource BaseField}" Width="76" MaxLength="8" VerticalAlignment="Center"
+                                   Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{Binding Label}"/>
+                          <TextBlock DockPanel.Dock="Right" Text="every" Foreground="{StaticResource Muted}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                          <TextBlock Text="{Binding Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                      </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
                   </StackPanel>
-                </RadioButton>
-              </DockPanel>
+                </Border>
+              </StackPanel>
             </Border>
             <TextBlock x:Name="TimeHint" Foreground="{StaticResource Muted}" FontSize="13" Margin="2,10,0,0" TextWrapping="Wrap"/>
           </StackPanel></Border>

@@ -54,8 +54,8 @@ using IOPath = System.IO.Path;
 [assembly: System.Reflection.AssemblyTitle(&quot;AFKinator&quot;)]
 [assembly: System.Reflection.AssemblyProduct(&quot;AFKinator&quot;)]
 [assembly: System.Reflection.AssemblyDescription(&quot;Prevents the Roblox 20-minute idle kick&quot;)]
-[assembly: System.Reflection.AssemblyVersion(&quot;2.2.0.0&quot;)]
-[assembly: System.Reflection.AssemblyFileVersion(&quot;2.2.0.0&quot;)]
+[assembly: System.Reflection.AssemblyVersion(&quot;2.3.0.0&quot;)]
+[assembly: System.Reflection.AssemblyFileVersion(&quot;2.3.0.0&quot;)]
 [assembly: System.Runtime.Versioning.TargetFramework(&quot;.NETFramework,Version=v4.6.2&quot;)]
 
 namespace AFKinator
@@ -339,6 +339,9 @@ namespace AFKinator
         [DataMember] public double X { get; set; }          // clicks: 0-1 across the game window,
         [DataMember] public double Y { get; set; }          // so they still fit if it&#39;s moved or resized
 
+        [DataMember] public int EveryMs { get; set; }      // Spam with a speed per action. 0 = not chosen yet
+
+        public DateTime NextDue; // UTC. When it should next be sent, with a speed per action
         public int Number { get; set; }
         public bool IsKey { get { return !IsClick; } }
         public bool CanMoveUp { get { return Number &gt; 1; } }
@@ -368,7 +371,15 @@ namespace AFKinator
         [DataMember] public bool Spam { get; set; }       // false = Stay AFK, true = Spam
         [DataMember] public int IntervalMs { get; set; }  // Stay AFK
         [DataMember] public int SpamMs { get; set; }      // Spam
-        public int EveryMs { get { return Spam ? SpamMs : IntervalMs; } }
+        [DataMember] public bool PerAction { get; set; }  // Spam: each action has its own speed (GameAction.EveryMs)
+        public bool SpamEach { get { return Spam &amp;&amp; PerAction; } }
+        // How often it repeats. With a speed per action, that&#39;s the fastest one.
+        public int EveryMs
+        {
+            get { return !Spam ? IntervalMs : PerAction &amp;&amp; Actions.Count &gt; 0 ? Actions.Min(a =&gt; a.EveryMs) : SpamMs; }
+        }
+        // Actions without a speed of their own start at the preset&#39;s.
+        public void FillSpeeds() { foreach (GameAction a in Actions) if (a.EveryMs == 0) a.EveryMs = SpamMs; }
         // Whole minutes, as saved by versions before 2.2.
         [DataMember] public int Minutes
         {
@@ -400,6 +411,46 @@ namespace AFKinator
             p.Actions.Add(new GameAction { Vk = vk });
             return p;
         }
+    }
+
+    // One line of the &quot;Speed per action&quot; list.
+    class SpeedRow : INotifyPropertyChanged
+    {
+        readonly GameAction action;
+        readonly Action edited;
+        string text;
+        int unit;
+
+        public SpeedRow(GameAction action, Action edited) { this.action = action; this.edited = edited; Reset(); }
+
+        public int Number { get { return action.Number; } }
+        public string Title { get { return action.Title; } }
+        public string Label { get { return Title + &quot;: repeat every&quot;; } }
+        public bool Valid { get { return Interval.Parse(text, unit, Interval.Min) != 0; } }
+
+        public string Text { get { return text; } set { if (value != text) { text = value; Read(); } } }
+        public bool IsMs { get { return unit == 0; } set { if (value) SetUnit(0); } }
+        public bool IsSec { get { return unit == 1; } set { if (value) SetUnit(1); } }
+        public bool IsMin { get { return unit == 2; } set { if (value) SetUnit(2); } }
+
+        void SetUnit(int u) { if (u != unit) { unit = u; Read(); } }
+
+        void Read()
+        {
+            int ms = Interval.Parse(text, unit, Interval.Min);
+            if (ms != 0) action.EveryMs = ms;
+            edited();
+        }
+
+        // Shows the last good time.
+        public void Reset()
+        {
+            unit = Interval.UnitFor(action.EveryMs);
+            text = Interval.Number(action.EveryMs, unit);
+            if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(null)); // everything
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
     }
 
     [DataContract]
@@ -446,6 +497,8 @@ namespace AFKinator
                 p.Actions.RemoveAll(a =&gt; a == null);
                 p.IntervalMs = p.IntervalMs == 0 ? Interval.Default : Math.Max(Interval.AfkMin, Math.Min(Interval.Max, p.IntervalMs));
                 p.SpamMs = p.SpamMs == 0 ? Interval.DefaultSpam : Math.Max(Interval.Min, Math.Min(Interval.Max, p.SpamMs));
+                foreach (GameAction a in p.Actions) a.EveryMs = Math.Max(0, Math.Min(Interval.Max, a.EveryMs));
+                if (p.PerAction) p.FillSpeeds();
                 LoadArt(p);
             }
             if (data.HotkeyVk == 0) data.HotkeyVk = 0x77; // F8
@@ -693,7 +746,7 @@ namespace AFKinator
         }
 
         const string Covered = &quot;A click was skipped because another window covers that spot&quot;;
-        public static int Repeats; // how many times Spam mode, below, has gone round
+        public static int Repeats; // how many times Spam mode, below, has gone round (or, with a speed per action, how many actions it sent)
         public static DateTime NextRound; // UTC. Kept between calls, so leaving the game and coming back doesn&#39;t cut an interval short
 
         // The screen position of a click.
@@ -713,15 +766,10 @@ namespace AFKinator
         public static bool Repeat(IntPtr game, List&lt;GameAction&gt; actions, int intervalMs, DateTime until, out string problem)
         {
             problem = null;
-            if (Native.IsIconic(game)) { Native.ShowWindow(game, Native.SW_RESTORE); Thread.Sleep(300); }
-            if (Native.GetForegroundWindow() != game)
-            {
-                if (!Native.Focus(game)) return false;
-                Thread.Sleep(150);
-            }
+            if (!SwitchTo(game)) return false;
 
             // Squeeze the usual pauses so one round of actions fits inside the interval.
-            double normal = actions.Sum(a =&gt; a.IsClick ? 380.0 : 290.0);
+            double normal = actions.Sum(a =&gt; NormalMs(a));
             double pace = Math.Min(1, 0.8 * intervalMs / normal);
             Native.timeBeginPeriod(1);
             try
@@ -763,6 +811,75 @@ namespace AFKinator
                 }
             }
             finally { Native.timeEndPeriod(1); }
+        }
+
+        // Spam mode with a speed per action: like Repeat, but each action keeps its own schedule (EveryMs, NextDue).
+        public static bool RepeatEach(IntPtr game, List&lt;GameAction&gt; actions, DateTime until, out string problem)
+        {
+            problem = null;
+            if (!SwitchTo(game)) return false;
+
+            // Together the actions may fill up to 80% of the time. Slow ones get all they need, so their presses
+            // stay long enough for games to notice, and fast ones are squeezed into what&#39;s left.
+            int count = actions.Count;
+            double[] pace = new double[count], due = new double[count];
+            double room = 0.8;
+            int sharing = count;
+            foreach (int i in Enumerable.Range(0, count).OrderBy(i =&gt; Share(actions[i])))
+            {
+                double given = Math.Min(Share(actions[i]), room / sharing--);
+                room -= given;
+                pace[i] = given / Share(actions[i]);
+            }
+            double gap = 200 * pace.Min();
+
+            Stopwatch clock = Stopwatch.StartNew();
+            for (int i = 0; i &lt; count; i++)
+                due[i] = Math.Max(0, Math.Min(actions[i].EveryMs, (actions[i].NextDue - DateTime.UtcNow).TotalMilliseconds));
+
+            Native.timeBeginPeriod(1);
+            try
+            {
+                while (true)
+                {
+                    if (!MayContinue(game, until)) return true;
+                    // Whatever has been due longest goes first, so a very fast action can&#39;t crowd out the others.
+                    // Actions due at the same moment go in list order.
+                    int next = 0;
+                    for (int i = 1; i &lt; count; i++) if (due[i] &lt; due[next]) next = i;
+                    double left = due[next] - clock.Elapsed.TotalMilliseconds;
+                    if (left &gt; 0) { Native.Wait(Math.Min(left, 50)); continue; }
+
+                    GameAction a = actions[next];
+                    // Running behind: carry on from here, without a burst to catch up.
+                    due[next] = Math.Max(due[next] + a.EveryMs, clock.Elapsed.TotalMilliseconds);
+                    a.NextDue = DateTime.UtcNow.AddMilliseconds(a.EveryMs);
+                    if (a.IsClick)
+                    {
+                        int x, y;
+                        if (!Locate(game, a, out x, out y)) return true;
+                        if (!Native.WindowIsAt(game, x, y)) { problem = Covered; continue; }
+                        Native.Click(x, y, a.RightButton, pace[next]);
+                    }
+                    else Native.TapKey(a.Vk, pace[next]);
+                    Interlocked.Increment(ref Repeats);
+                    Native.Wait(gap);
+                }
+            }
+            finally { Native.timeEndPeriod(1); }
+        }
+
+        // How long an action takes at a normal pace, and how much of the time that fills at its own speed.
+        static double NormalMs(GameAction a) { return a.IsClick ? 380 : 290; }
+        static double Share(GameAction a) { return NormalMs(a) / a.EveryMs; }
+
+        static bool SwitchTo(IntPtr game)
+        {
+            if (Native.IsIconic(game)) { Native.ShowWindow(game, Native.SW_RESTORE); Thread.Sleep(300); }
+            if (Native.GetForegroundWindow() == game) return true;
+            if (!Native.Focus(game)) return false;
+            Thread.Sleep(150);
+            return true;
         }
 
         static bool MayContinue(IntPtr game, DateTime until)
@@ -878,7 +995,8 @@ namespace AFKinator
         readonly Button startButton, testButton, fetchButton, hotkeyButton, overlayOk, overlayCancel;
         readonly RadioButton[][] unitButtons; // ms, sec, min (Stay AFK has no ms)
         readonly CheckBox beepBox;
-        readonly ItemsControl actionList;
+        readonly RadioButton oneSpeed, speedEach;
+        readonly ItemsControl actionList, speedList;
         readonly FrameworkElement overlay, hero;
         readonly Ellipse statusDot;
 
@@ -918,6 +1036,7 @@ namespace AFKinator
                 new[] { Find&lt;RadioButton&gt;(&quot;SpamMs&quot;), Find&lt;RadioButton&gt;(&quot;SpamSec&quot;), Find&lt;RadioButton&gt;(&quot;SpamMin&quot;) }
             };
             beepBox = Find&lt;CheckBox&gt;(&quot;BeepBox&quot;);
+            oneSpeed = Find&lt;RadioButton&gt;(&quot;OneSpeed&quot;); speedEach = Find&lt;RadioButton&gt;(&quot;SpeedEach&quot;); speedList = Find&lt;ItemsControl&gt;(&quot;SpeedList&quot;);
             actionList = Find&lt;ItemsControl&gt;(&quot;ActionList&quot;); overlay = Find&lt;FrameworkElement&gt;(&quot;Overlay&quot;); hero = Find&lt;FrameworkElement&gt;(&quot;Hero&quot;);
             statusDot = Find&lt;Ellipse&gt;(&quot;StatusDot&quot;);
 
@@ -989,6 +1108,15 @@ namespace AFKinator
                 timeBoxes[mode].KeyDown += (s, e) =&gt; { if (e.Key == Key.Enter) Keyboard.ClearFocus(); };
                 foreach (RadioButton unit in unitButtons[mode]) if (unit != null) unit.Checked += delegate { ReadTime(mode); };
             }
+            oneSpeed.Checked += delegate { SetPerAction(false); };
+            speedEach.Checked += delegate { SetPerAction(true); };
+            speedList.AddHandler(UIElement.LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler((s, e) =&gt;
+            {
+                TextBox box = e.OriginalSource as TextBox;
+                SpeedRow row = box == null ? null : box.DataContext as SpeedRow;
+                if (row != null &amp;&amp; !row.Valid) { row.Reset(); ShowTimeHint(true); }
+            }));
+            speedList.KeyDown += (s, e) =&gt; { if (e.Key == Key.Enter) Keyboard.ClearFocus(); };
             beepBox.Click += delegate { data.Beep = beepBox.IsChecked == true; SaveSoon(); };
 
             Find&lt;Button&gt;(&quot;AddKeyButton&quot;).Click += delegate { CaptureActionKey(null); };
@@ -1056,15 +1184,39 @@ namespace AFKinator
                 timeBoxes[mode].Text = Interval.Number(ms, unit);
             }
             modeButtons[Current.Spam ? 1 : 0].IsChecked = true;
+            (Current.PerAction ? speedEach : oneSpeed).IsChecked = true;
             loadingPreset = was;
+            ShowSpeeds();
             ShowTimeHint(true);
+        }
+
+        void ShowSpeeds()
+        {
+            if (Current.PerAction) Current.FillSpeeds();
+            speedList.ItemsSource = Current.PerAction ? Current.Actions.Select(a =&gt; new SpeedRow(a, SpeedEdited)).ToList() : null;
+        }
+
+        void SpeedEdited()
+        {
+            ShowTimeHint(((List&lt;SpeedRow&gt;)speedList.ItemsSource).All(r =&gt; r.Valid));
+            SaveSoon();
+        }
+
+        void SetPerAction(bool on)
+        {
+            if (loadingPreset) return;
+            Current.PerAction = on;
+            ShowTimes();
+            ClampNextRun();
+            UpdateStatus();
+            SaveSoon();
         }
 
         void SetMode(int mode)
         {
             if (loadingPreset) return;
             Current.Spam = mode == 1;
-            ShowTimeHint(ParseTime(mode) != 0);
+            ShowTimeHint(Current.SpamEach || ParseTime(mode) != 0);
             ClampNextRun();
             UpdateStatus();
             SaveSoon();
@@ -1110,7 +1262,7 @@ namespace AFKinator
             AddPreset(new Preset
             {
                 Name = UniqueName(p.Name), GameName = p.GameName, PlaceId = p.PlaceId, UniverseId = p.UniverseId,
-                Spam = p.Spam, IntervalMs = p.IntervalMs, SpamMs = p.SpamMs, Actions = p.Actions.Select(a =&gt; a.Copy()).ToList(), Icon = p.Icon, Cover = p.Cover
+                Spam = p.Spam, IntervalMs = p.IntervalMs, SpamMs = p.SpamMs, PerAction = p.PerAction, Actions = p.Actions.Select(a =&gt; a.Copy()).ToList(), Icon = p.Icon, Cover = p.Cover
             });
         }
 
@@ -1192,6 +1344,8 @@ namespace AFKinator
             for (int i = 0; i &lt; list.Count; i++) list[i].Number = i + 1;
             actionList.ItemsSource = null;
             actionList.ItemsSource = list;
+            ShowSpeeds();
+            ShowTimeHint(true);
             noActions.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (running &amp;&amp; list.Count == 0) SetRunning(false);
             if (running) AcceptHotkeyWithModifiers(true);
@@ -1386,6 +1540,7 @@ namespace AFKinator
                 goToGame = true;
                 Player.Repeats = 0;
                 Player.NextRound = DateTime.MinValue;
+                foreach (GameAction a in Current.Actions) a.NextDue = DateTime.MinValue;
                 ShowTimes();
             }
             else Player.Cancel = true;
@@ -1435,7 +1590,8 @@ namespace AFKinator
             }
             if (!inGame &amp;&amp; !goToGame) { waitNote = &quot;Paused - go back to Roblox to carry on&quot;; return; }
 
-            List&lt;GameAction&gt; actions = Current.Actions.Select(a =&gt; a.Copy()).ToList();
+            List&lt;GameAction&gt; originals = Current.Actions.ToList(), actions = originals.Select(a =&gt; a.Copy()).ToList();
+            bool each = Current.SpamEach;
             int interval = Current.EveryMs;
             DateTime until = games.Count &gt; 1 ? nextVisit.ToUniversalTime() : DateTime.MaxValue;
             string problem = null;
@@ -1443,14 +1599,21 @@ namespace AFKinator
             playing = spamming = true;
             Player.Cancel = false;
             waitNote = null;
-            try { ok = await Task.Run(() =&gt; Player.Repeat(inGame ? front : games[0], actions, interval, until, out problem)); }
+            IntPtr game = inGame ? front : games[0];
+            try
+            {
+                ok = await Task.Run(() =&gt; each ? Player.RepeatEach(game, actions, until, out problem)
+                    : Player.Repeat(game, actions, interval, until, out problem));
+                // Remember each schedule, so leaving the game and coming back doesn&#39;t cut an interval short.
+                for (int i = 0; i &lt; actions.Count; i++) originals[i].NextDue = actions[i].NextDue;
+            }
             finally { playing = spamming = false; }
 
             if (ok)
             {
                 goToGame = false;
                 if (games.Count == 1) nextVisit = DateTime.Now.AddMinutes(VISIT_MINUTES);
-                lastResult = problem ?? RepeatsText() + &quot;, last at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;);
+                lastResult = problem ?? RepeatsText(each) + &quot;, last at &quot; + DateTime.Now.ToString(&quot;h:mm tt&quot;);
             }
             else
             {
@@ -1459,7 +1622,11 @@ namespace AFKinator
             }
         }
 
-        static string RepeatsText() { return &quot;Repeated &quot; + Player.Repeats.ToString(&quot;N0&quot;) + (Player.Repeats == 1 ? &quot; time&quot; : &quot; times&quot;); }
+        static string RepeatsText(bool each)
+        {
+            string n = Player.Repeats.ToString(&quot;N0&quot;), s = Player.Repeats == 1 ? &quot;&quot; : &quot;s&quot;;
+            return each ? &quot;Sent &quot; + n + &quot; action&quot; + s : &quot;Repeated &quot; + n + &quot; time&quot; + s;
+        }
 
         async Task PlayNow(bool test)
         {
@@ -1503,6 +1670,7 @@ namespace AFKinator
                 nextRun = DateTime.Now.AddMilliseconds(Current.EveryMs);
                 nextVisit = DateTime.Now.AddMinutes(VISIT_MINUTES);
                 if (Current.Spam) { Player.NextRound = nextRun.ToUniversalTime(); nextRun = DateTime.Now; }
+                foreach (GameAction a in Current.Actions) a.NextDue = DateTime.UtcNow.AddMilliseconds(a.EveryMs);
             }
             else if (!test) nextRun = DateTime.Now.AddSeconds(30);
             UpdateStatus();
@@ -1521,8 +1689,8 @@ namespace AFKinator
 
             if (spamming)
             {
-                statusText.Text = &quot;Running - every &quot; + Interval.Text(Current.EveryMs);
-                detailText.Text = RepeatsText();
+                statusText.Text = Current.SpamEach ? &quot;Running - speed per action&quot; : &quot;Running - every &quot; + Interval.Text(Current.EveryMs);
+                detailText.Text = RepeatsText(Current.SpamEach);
             }
             else if (playing) statusText.Text = &quot;Sending to Roblox...&quot;;
             else if (!running) statusText.Text = hasActions ? &quot;Stopped&quot; : &quot;Add an action to get started&quot;;
@@ -1916,21 +2084,54 @@ namespace AFKinator
                   &lt;/Setter.Value&gt;&lt;/Setter&gt;
                 &lt;/DataTrigger&gt;
               &lt;/Style.Triggers&gt;&lt;/Style&gt;&lt;/Border.Style&gt;
-              &lt;DockPanel&gt;
-                &lt;Border DockPanel.Dock=&quot;Right&quot; Background=&quot;{StaticResource Field}&quot; BorderBrush=&quot;#36416B&quot; BorderThickness=&quot;1&quot; CornerRadius=&quot;9&quot; Padding=&quot;2&quot; Margin=&quot;8,0,0,0&quot; VerticalAlignment=&quot;Center&quot;&gt;&lt;StackPanel Orientation=&quot;Horizontal&quot;&gt;
-                  &lt;RadioButton x:Name=&quot;SpamMs&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;ms&quot; AutomationProperties.Name=&quot;Spam: milliseconds&quot;/&gt;
-                  &lt;RadioButton x:Name=&quot;SpamSec&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;sec&quot; AutomationProperties.Name=&quot;Spam: seconds&quot;/&gt;
-                  &lt;RadioButton x:Name=&quot;SpamMin&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;min&quot; AutomationProperties.Name=&quot;Spam: minutes&quot;/&gt;
-                &lt;/StackPanel&gt;&lt;/Border&gt;
-                &lt;TextBox x:Name=&quot;SpamBox&quot; DockPanel.Dock=&quot;Right&quot; Style=&quot;{StaticResource BaseField}&quot; Width=&quot;76&quot; MaxLength=&quot;8&quot; VerticalAlignment=&quot;Center&quot; AutomationProperties.Name=&quot;Spam: repeat every&quot;/&gt;
-                &lt;TextBlock DockPanel.Dock=&quot;Right&quot; Text=&quot;every&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;12,0,8,0&quot; VerticalAlignment=&quot;Center&quot;/&gt;
-                &lt;RadioButton x:Name=&quot;ModeSpam&quot; GroupName=&quot;Mode&quot; Style=&quot;{StaticResource Mode}&quot; VerticalAlignment=&quot;Center&quot; AutomationProperties.Name=&quot;Spam&quot;&gt;
+              &lt;StackPanel&gt;
+                &lt;DockPanel&gt;
+                  &lt;Border DockPanel.Dock=&quot;Right&quot; Background=&quot;{StaticResource Field}&quot; BorderBrush=&quot;#36416B&quot; BorderThickness=&quot;1&quot; CornerRadius=&quot;9&quot; Padding=&quot;2&quot; Margin=&quot;8,0,0,0&quot; VerticalAlignment=&quot;Center&quot;
+                          Visibility=&quot;{Binding IsChecked, ElementName=ModeSpam, Converter={StaticResource Show}}&quot;&gt;&lt;StackPanel Orientation=&quot;Horizontal&quot;&gt;
+                    &lt;RadioButton x:Name=&quot;OneSpeed&quot; GroupName=&quot;Speeds&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;One speed&quot;/&gt;
+                    &lt;RadioButton x:Name=&quot;SpeedEach&quot; GroupName=&quot;Speeds&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;Speed per action&quot;/&gt;
+                  &lt;/StackPanel&gt;&lt;/Border&gt;
+                  &lt;RadioButton x:Name=&quot;ModeSpam&quot; GroupName=&quot;Mode&quot; Style=&quot;{StaticResource Mode}&quot; VerticalAlignment=&quot;Center&quot; AutomationProperties.Name=&quot;Spam&quot;&gt;
+                    &lt;StackPanel&gt;
+                      &lt;TextBlock Text=&quot;Spam&quot; FontWeight=&quot;SemiBold&quot;/&gt;
+                      &lt;TextBlock Text=&quot;Stays in Roblox&quot; FontSize=&quot;12&quot; Foreground=&quot;{StaticResource Muted}&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+                    &lt;/StackPanel&gt;
+                  &lt;/RadioButton&gt;
+                &lt;/DockPanel&gt;
+                &lt;Border BorderBrush=&quot;#3E5A8C&quot; BorderThickness=&quot;0,1,0,0&quot; Margin=&quot;0,10,0,0&quot; Padding=&quot;0,2,0,0&quot;
+                        Visibility=&quot;{Binding IsChecked, ElementName=ModeSpam, Converter={StaticResource Show}}&quot;&gt;
                   &lt;StackPanel&gt;
-                    &lt;TextBlock Text=&quot;Spam&quot; FontWeight=&quot;SemiBold&quot;/&gt;
-                    &lt;TextBlock Text=&quot;Stays in Roblox&quot; FontSize=&quot;12&quot; Foreground=&quot;{StaticResource Muted}&quot; TextWrapping=&quot;Wrap&quot;/&gt;
+                    &lt;DockPanel Margin=&quot;0,8,0,0&quot; Visibility=&quot;{Binding IsChecked, ElementName=OneSpeed, Converter={StaticResource Show}}&quot;&gt;
+                      &lt;Border DockPanel.Dock=&quot;Right&quot; Background=&quot;{StaticResource Field}&quot; BorderBrush=&quot;#36416B&quot; BorderThickness=&quot;1&quot; CornerRadius=&quot;9&quot; Padding=&quot;2&quot; Margin=&quot;8,0,0,0&quot; VerticalAlignment=&quot;Center&quot;&gt;&lt;StackPanel Orientation=&quot;Horizontal&quot;&gt;
+                        &lt;RadioButton x:Name=&quot;SpamMs&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;ms&quot; AutomationProperties.Name=&quot;Spam: milliseconds&quot;/&gt;
+                        &lt;RadioButton x:Name=&quot;SpamSec&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;sec&quot; AutomationProperties.Name=&quot;Spam: seconds&quot;/&gt;
+                        &lt;RadioButton x:Name=&quot;SpamMin&quot; GroupName=&quot;SpamUnit&quot; Style=&quot;{StaticResource Segment}&quot; Content=&quot;min&quot; AutomationProperties.Name=&quot;Spam: minutes&quot;/&gt;
+                      &lt;/StackPanel&gt;&lt;/Border&gt;
+                      &lt;TextBox x:Name=&quot;SpamBox&quot; DockPanel.Dock=&quot;Right&quot; Style=&quot;{StaticResource BaseField}&quot; Width=&quot;76&quot; MaxLength=&quot;8&quot; VerticalAlignment=&quot;Center&quot; AutomationProperties.Name=&quot;Spam: repeat every&quot;/&gt;
+                      &lt;TextBlock DockPanel.Dock=&quot;Right&quot; Text=&quot;every&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;12,0,8,0&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+                      &lt;TextBlock Text=&quot;All actions&quot; VerticalAlignment=&quot;Center&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+                    &lt;/DockPanel&gt;
+                    &lt;ItemsControl x:Name=&quot;SpeedList&quot; Focusable=&quot;False&quot; Visibility=&quot;{Binding IsChecked, ElementName=SpeedEach, Converter={StaticResource Show}}&quot;&gt;
+                      &lt;ItemsControl.ItemTemplate&gt;&lt;DataTemplate&gt;
+                        &lt;DockPanel Margin=&quot;0,8,0,0&quot;&gt;
+                          &lt;Border Width=&quot;26&quot; Height=&quot;26&quot; CornerRadius=&quot;13&quot; Background=&quot;{StaticResource Accent}&quot; Margin=&quot;0,0,12,0&quot;&gt;
+                            &lt;TextBlock Text=&quot;{Binding Number}&quot; FontSize=&quot;12&quot; FontWeight=&quot;Bold&quot; Foreground=&quot;White&quot; HorizontalAlignment=&quot;Center&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+                          &lt;/Border&gt;
+                          &lt;Border DockPanel.Dock=&quot;Right&quot; Background=&quot;{StaticResource Field}&quot; BorderBrush=&quot;#36416B&quot; BorderThickness=&quot;1&quot; CornerRadius=&quot;9&quot; Padding=&quot;2&quot; Margin=&quot;8,0,0,0&quot; VerticalAlignment=&quot;Center&quot;&gt;&lt;StackPanel Orientation=&quot;Horizontal&quot;&gt;
+                            &lt;RadioButton Style=&quot;{StaticResource Segment}&quot; Content=&quot;ms&quot; IsChecked=&quot;{Binding IsMs, Mode=TwoWay}&quot;/&gt;
+                            &lt;RadioButton Style=&quot;{StaticResource Segment}&quot; Content=&quot;sec&quot; IsChecked=&quot;{Binding IsSec, Mode=TwoWay}&quot;/&gt;
+                            &lt;RadioButton Style=&quot;{StaticResource Segment}&quot; Content=&quot;min&quot; IsChecked=&quot;{Binding IsMin, Mode=TwoWay}&quot;/&gt;
+                          &lt;/StackPanel&gt;&lt;/Border&gt;
+                          &lt;TextBox DockPanel.Dock=&quot;Right&quot; Style=&quot;{StaticResource BaseField}&quot; Width=&quot;76&quot; MaxLength=&quot;8&quot; VerticalAlignment=&quot;Center&quot;
+                                   Text=&quot;{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}&quot; AutomationProperties.Name=&quot;{Binding Label}&quot;/&gt;
+                          &lt;TextBlock DockPanel.Dock=&quot;Right&quot; Text=&quot;every&quot; Foreground=&quot;{StaticResource Muted}&quot; Margin=&quot;12,0,8,0&quot; VerticalAlignment=&quot;Center&quot;/&gt;
+                          &lt;TextBlock Text=&quot;{Binding Title}&quot; VerticalAlignment=&quot;Center&quot; TextTrimming=&quot;CharacterEllipsis&quot;/&gt;
+                        &lt;/DockPanel&gt;
+                      &lt;/DataTemplate&gt;&lt;/ItemsControl.ItemTemplate&gt;
+                    &lt;/ItemsControl&gt;
                   &lt;/StackPanel&gt;
-                &lt;/RadioButton&gt;
-              &lt;/DockPanel&gt;
+                &lt;/Border&gt;
+              &lt;/StackPanel&gt;
             &lt;/Border&gt;
             &lt;TextBlock x:Name=&quot;TimeHint&quot; Foreground=&quot;{StaticResource Muted}&quot; FontSize=&quot;13&quot; Margin=&quot;2,10,0,0&quot; TextWrapping=&quot;Wrap&quot;/&gt;
           &lt;/StackPanel&gt;&lt;/Border&gt;
